@@ -72,9 +72,10 @@ and leaves the copy loaded.
 
 The `backpack` mod changes the Wi-Fi driver only in a copy, one data word (its log level), and only when the file has the expected size and word; DJI's file is only read and the copy is removed once loaded. The Wi-Fi chip's memory is only read, through the driver's factory register command: only the receive buffers listed in its contract, never the command that writes. It does not start while a `hostapd` or `wpa_supplicant` runs or the `network` mod's link is coming up or up; when it stops it gives the interface its address back and unloads the copy, unless a `hostapd` or `wpa_supplicant` is using it by then; a reboot restores DJI's driver. It holds a lock while it has the radio, which the `network` mod waits for before it touches it, and marks that file while the driver is its copy: after a crash or a failed unload the `network` mod refuses until the copy is gone or the goggles restart.
 
-Validated on hardware (the author's goggles, firmware 01.00.1600): channel change, recording, a race timer's OSD messages and the handovers with the `network` mod and DJI's Wi-Fi (on, then off) validated on hardware; its refusal of a radio left changed not.
-
-Checked by host tests: `mods/backpack/src/driver.c`, `radio.c`, `ring.c`, `owner.c`; `mods/backpack/test/backpack_test.c`, `mods/network/test/network.test.ts`.
+Tried on the author's goggles (firmware 01.00.1600): the channel change, the recording, a race timer's OSD messages,
+the handovers with the Network mod and with DJI's own Wi-Fi (on, then off). Not tried: the Network mod's refusal of a
+radio the Backpack left changed, a power cycle, long bursts of OSD lines and long sessions. Host tests: `test/backpack_test.c`
+and, in the Network mod, `test/network.test.ts`.
 
 ## Build and test
 
