@@ -1,0 +1,67 @@
+{
+  "$comment": "The ELRS Backpack mod's own values; docs/mods.md \"A mod's own contract\".",
+  "backpack": {
+    "$comment": "Its state file in the run dir (tg_status.h) and log, which starts anew with each start.",
+    "state_file": "backpack.state",
+    "log_file": "backpack.log",
+    "log_max_bytes": 65536
+  },
+  "backpack_radio": {
+    "$comment": "The goggles' own Wi-Fi as receiver (src/radio.c), firmware 1.0.1600. module_size: the driver the values here and in backpack_ring hold for. A copy of it is loaded, with the word at log_level_offset, its log level, turned from log_level_was (1) to log_level_now (-1, nothing). npi_family, npi_read, npi_any_address: the factory command that reads registers, and the register kind for which it takes any address; read_words per call. board_ini as the network mod's. channel_mhz: the channel ExpressLRS backpacks use. listen_ms: one stay on it, renewed every renew_ms. poll_ms between reads. A message said again within repeat_ms of the last is the radio repeating itself. retry_ms between tries to start; after tries failures in a row it gives up. lock_file, in the mod's run directory, is held while it has the radio; the network mod waits for it (its wifi.backpack_lock). While the driver is the copy that file holds boot_id's text: left there, the radio was not given back since that boot. network_state_file: that mod's, which says its link runs.",
+    "lock_file": "radio.lock",
+    "network_state_file": "network.state",
+    "boot_id": "/proc/sys/kernel/random/boot_id",
+    "module_name": "sprdwl_ng",
+    "module": "/system/lib/modules/sprdwl_ng.ko",
+    "module_dep_name": "cfg80211",
+    "module_dep": "/system/lib/modules/cfg80211.ko",
+    "module_size": 12966632,
+    "module_copy": "wifi.ko",
+    "log_level_offset": 278984,
+    "log_level_was": 1,
+    "log_level_now": 4294967295,
+    "npi_family": "SPRDWL_NL",
+    "npi_read": 34,
+    "npi_any_address": 1,
+    "read_words": 64,
+    "interface_prefix": "wlan",
+    "board_ini": "/data/misc/wifi/wifi_board_config.ini",
+    "board_ini_source": "/vendor/firmware/wifi_board_ww.ini",
+    "channel_mhz": 2412,
+    "listen_ms": 5000,
+    "renew_ms": 4800,
+    "poll_ms": 60,
+    "repeat_ms": 1500,
+    "iface_wait_ms": 10000,
+    "retry_ms": 3000,
+    "tries": 3
+  },
+  "backpack_ring": {
+    "$comment": "The chip's receive buffers in its memory (src/ring.c), found by reading it on firmware 1.0.1600. Each bank holds bank_buffers of buffer_size bytes from bank_first on; extra_buffers lie past the banks. A frame's 802.11 header lands frame_offset into its buffer. first_buffers: those seen in use, read every round; sweep: how many of the others each round. Nothing outside these is read: a read past the chip's memory crashes its firmware.",
+    "banks": ["0x40300000", "0x40310000", "0x40320000", "0x40330000"],
+    "bank_first": 8,
+    "bank_buffers": 39,
+    "buffer_size": 1672,
+    "frame_offset": 72,
+    "extra_buffers": ["0x403484d0", "0x40348b58", "0x403491e0", "0x40349868"],
+    "first_buffers": ["0x403013a0", "0x40301a28", "0x403020b0", "0x40302738", "0x403484d0", "0x40348b58", "0x403491e0", "0x40349868"],
+    "sweep": 4
+  },
+  "backpack_osd": {
+    "$comment": "The radio's OSD messages (src/osd.c). Text not followed by a draw within draw_ms is shown anyway: the draw was lost. After a message the chip is read every burst_poll_ms for burst_ms.",
+    "draw_ms": 500,
+    "burst_ms": 400,
+    "burst_poll_ms": 5
+  },
+  "backpack_analog": {
+    "$comment": "What the analog mod's service and UI read in its data folder (mods/analog: view/service.c, entry.c, files_lock.h). rec_file is its rec_auto.toggle_file: \"on\" and \"off\" in it start and stop. The radio tunes min_mhz to max_mhz.",
+    "cmd_file": "analog.cmd",
+    "conf_file": "analog.conf",
+    "lock_file": "files.lock",
+    "flying_file": "flying",
+    "rec_file": "rec-toggle",
+    "osd_file": "osd",
+    "min_mhz": 5470,
+    "max_mhz": 5969
+  }
+}

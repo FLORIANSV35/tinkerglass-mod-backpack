@@ -1,0 +1,103 @@
+{
+  "schema": 3,
+  "sdk": "^1.0.0",
+  "id": "backpack",
+  "name": "ELRS Backpack",
+  "version": "0.1.0",
+  "summary": "Follow the radio's VTx channel and DVR switch, and show its OSD messages, over the goggles' own Wi-Fi.",
+  "description": "The goggles follow an ExpressLRS radio: VTX Administrator's Send VTx changes the analog channel, the radio's DVR switch records, and ExpressLRS OSD messages (a race timer's, say) show over the analog picture. The goggles' own Wi-Fi hears the radio's TX backpack, with nothing to plug in: give this mod the radio's bind phrase. While it is on, the goggles' Wi-Fi and the Network mod must be off.",
+  "authors": [
+    {
+      "name": "FLORIANSV35",
+      "github": "https://github.com/FLORIANSV35"
+    }
+  ],
+  "license": "AGPL-3.0-or-later",
+  "links": {
+    "source": "https://github.com/FLORIANSV35/tinkerglass-mod-backpack",
+    "issues": "https://github.com/FLORIANSV35/tinkerglass-mod-backpack/issues"
+  },
+  "platforms": {
+    "zv902": "1.0.1600"
+  },
+  "requires": {
+    "analog": "^0.5.0"
+  },
+  "default": false,
+  "maturity": "alpha",
+  "capabilities": [
+    "takes the goggles' Wi-Fi: loads a copy of DJI's driver that does not log, listens on channel 1, and reads the received frames from the Wi-Fi chip's memory with the driver's factory command; nothing on the goggles' system is changed",
+    "tunes the Analog FPV mod's channel and starts or stops its recording when the radio says so",
+    "draws the radio's OSD messages over the analog picture"
+  ],
+  "build": {
+    "bins": {
+      "backpack": {
+        "src": [
+          "src/*.c"
+        ]
+      }
+    }
+  },
+  "menu": [
+    {
+      "label": "ELRS Backpack",
+      "subtitle": "Follow the radio's VTx channel and DVR switch",
+      "run": "backpack",
+      "args": [
+        "toggle"
+      ],
+      "priority": 210,
+      "kind": "toggle",
+      "state": "backpack/backpack.state"
+    }
+  ],
+  "config": {
+    "bind_phrase": {
+      "type": "string",
+      "label": "Bind phrase",
+      "default": "",
+      "secret": true,
+      "live": true,
+      "help": "The ExpressLRS bind phrase of the radio and its TX backpack."
+    },
+    "channel": {
+      "type": "bool",
+      "label": "Follow the VTx channel",
+      "default": true,
+      "live": true,
+      "help": "Send VTx on the radio changes the analog channel. With analog off the channel is kept for the next time."
+    },
+    "record": {
+      "type": "bool",
+      "label": "REC from the radio",
+      "default": true,
+      "live": true,
+      "help": "The radio's DVR switch starts and stops the recording, while analog is on."
+    },
+    "osd": {
+      "type": "bool",
+      "label": "OSD messages",
+      "default": true,
+      "live": true,
+      "help": "ExpressLRS OSD messages show over the analog picture, on a grid of 50 by 18."
+    }
+  },
+  "page": {
+    "status": true
+  },
+  "home": {
+    "order": 26,
+    "glyph": "signal",
+    "idle": "Off",
+    "hint": "Set the bind phrase, then switch it on in Mods",
+    "card": true,
+    "footer": "Backpack",
+    "logs": [
+      {
+        "label": "Backpack",
+        "file": "backpack.log"
+      }
+    ]
+  }
+}

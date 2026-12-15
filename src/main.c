@@ -1,0 +1,298 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+/* backpack toggle|up|down. Up, it stays: its pid is in the state file (the menu's switch follows it), and it
+ * listens to the radio's backpack over the goggles' Wi-Fi until it is stopped or the session ends. */
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/file.h>
+#include <sys/prctl.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "act.h"
+#include "espnow.h"
+#include "msg.h"
+#include "osd.h"
+#include "radio.h"
+#include "ring.h"
+#include "tg_backpack_contract.h"
+#include "tg_contract.h"
+#include "tg_status.h"
+
+static char g_run[160], g_config[192], g_state[224], g_status[224], g_log[224];
+static volatile sig_atomic_t g_stop;
+static void on_stop(int s) { (void)s; g_stop = 1; radio_cancel(); }
+
+static void paths(void) {
+    const char *run = getenv("TG_RUN_DIR"), *cfg = getenv("TG_CONFIG_FILE");
+    snprintf(g_run, sizeof g_run, "%s", run && *run ? run : TG_PATH_RUN "/backpack");
+    if (cfg && *cfg) snprintf(g_config, sizeof g_config, "%s", cfg);
+    else snprintf(g_config, sizeof g_config, "%s/backpack.conf", TG_PATH_CONFIG);
+    snprintf(g_state, sizeof g_state, "%s/" TG_BACKPACK_STATE_FILE, g_run);
+    snprintf(g_status, sizeof g_status, "%s/" TG_HOME_STATUS, g_run);
+    snprintf(g_log, sizeof g_log, "%s/" TG_BACKPACK_LOG_FILE, g_run);
+}
+
+static void say(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void say(const char *fmt, ...) {
+    char line[256];
+    const time_t now = time(NULL);
+    struct tm tm;
+    localtime_r(&now, &tm);
+    int n = (int)strftime(line, sizeof line, "%H:%M:%S ", &tm);
+    va_list a;
+    va_start(a, fmt);
+    n += vsnprintf(line + n, sizeof line - (size_t)n - 1, fmt, a);
+    va_end(a);
+    if (n > (int)sizeof line - 2) n = sizeof line - 2;
+    line[n++] = '\n';
+    struct stat st;
+    const int big = stat(g_log, &st) == 0 && st.st_size > TG_BACKPACK_LOG_MAX_BYTES;
+    const int fd = open(g_log, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | (big ? O_TRUNC : 0), 0644);
+    if (fd >= 0) { if (write(fd, line, (size_t)n) != n) { /* the log is all there is */ } close(fd); }
+}
+
+/* Home's row and card. Written only when it changes: run/ is on flash */
+static void status(const char *tone, const char *value, const char *detail) {
+    static char last[TG_HOME_STATUS_MAX];
+    char text[TG_HOME_STATUS_MAX], self[80];
+    tg_status_self(self, sizeof self);
+    snprintf(text, sizeof text, "%stone=%s\nvalue=%s\ndetail=%s\nshort=Backpack\n", self, tone, value, detail);
+    if (!strcmp(text, last)) return;
+    if (tg_status_store(g_status, text) == 0) snprintf(last, sizeof last, "%s", text);
+}
+
+/* The mod's setting, the first line of a key; def when it is not set */
+static void setting(const char *key, const char *def, char *out, size_t n) {
+    char text[4096] = { 0 };
+    const int fd = open(g_config, O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        const ssize_t k = read(fd, text, sizeof text - 1);
+        text[k > 0 ? k : 0] = 0;
+        close(fd);
+    }
+    snprintf(out, n, "%s", def);
+    const size_t kl = strlen(key);
+    for (const char *l = text; *l; ) {
+        const size_t len = strcspn(l, "\r\n");
+        if (len > kl && !strncmp(l, key, kl) && l[kl] == '=') {
+            snprintf(out, n, "%.*s", (int)(len - kl - 1), l + kl + 1);
+            return;
+        }
+        l += len;
+        l += strspn(l, "\r\n");
+    }
+}
+
+static int on(const char *key) {
+    char v[8];
+    setting(key, "1", v, sizeof v);
+    return v[0] == '1';
+}
+
+/* The running one's pid, 0 none */
+static pid_t running(void) {
+    char text[128] = { 0 };
+    const int fd = open(g_state, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    const ssize_t k = read(fd, text, sizeof text - 1);
+    close(fd);
+    text[k > 0 ? k : 0] = 0;
+    tg_status s;
+    memset(&s, 0, sizeof s);
+    const char *p = strstr(text, "pid="), *q = strstr(text, "start=");
+    s.pid = p ? strtol(p + 4, NULL, 10) : 0;
+    s.start = q ? strtoull(q + 6, NULL, 10) : 0;
+    return s.pid > 1 && tg_status_writer_alive(&s) ? (pid_t)s.pid : 0;
+}
+
+static long long mono_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000LL + t.tv_nsec / 1000000;
+}
+
+static void run(void) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_stop;
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGHUP, &sa, NULL);
+    signal(SIGPIPE, SIG_IGN);
+
+    static uint8_t frame[RING_FRAME], uid[6];
+    char phrase[96] = "", now_phrase[96], said[96] = "", last[96] = "", err[160];
+    static osd_t osd;
+    int open_ = 0, failures = 0, waiting = 0, radio_rec = 0, show_osd = 0, texts = 0;
+    msg_t_ heard = { .kind = MSG_NONE };
+    long long heard_at = 0;
+    long long due = 0, retry = 0, reread = 0, burst = 0;      /* due: a delayed stop of the recording */
+    say("up");
+    osd_open(&osd, TG_PATH_ANALOG_DIR "/" TG_BACKPACK_ANALOG_OSD_FILE);
+    while (!g_stop) {
+        const long long now = mono_ms();
+        if (now >= reread) {
+            reread = now + 1000;
+            const int want = on("osd");
+            if (show_osd && !want) osd_blank(&osd);
+            show_osd = want;
+            setting("bind_phrase", "", now_phrase, sizeof now_phrase);
+            if (strcmp(now_phrase, phrase)) {
+                snprintf(phrase, sizeof phrase, "%s", now_phrase);
+                if (open_) radio_close();
+                open_ = 0;
+                osd_blank(&osd);                /* another radio's text */
+                failures = 0;
+                retry = 0;
+                waiting = 0;
+                espnow_uid(phrase, uid);
+                radio_rec = 0;                  /* and another radio's recording */
+                due = 0;
+            }
+            if (!*phrase) status("amber", "No bind phrase", "Set the radio's ExpressLRS bind phrase in this mod's settings");
+        }
+        if (due && now >= due) {
+            due = 0;
+            if (on("record")) {                 /* not turned off since it was asked */
+                if (act_record(TG_PATH_ANALOG_DIR, 0, said, sizeof said)) due = now + TG_BACKPACK_RADIO_RETRY_MS;
+                else radio_rec = 0;
+                if (strcmp(said, last)) {
+                    say("%s", said);
+                    if (open_) status("green", "Listening", said);      /* else Home says why there is no radio */
+                    snprintf(last, sizeof last, "%s", said);
+                }
+            }
+        }
+        if (*phrase && !open_ && failures < TG_BACKPACK_RADIO_TRIES && now >= retry) {
+            retry = now + TG_BACKPACK_RADIO_RETRY_MS;
+            const int rc = radio_open(uid, g_run, err, sizeof err);
+            if (rc == RADIO_BUSY) {
+                if (!waiting) say("the goggles' Wi-Fi is in use");
+                waiting = 1;
+                status("amber", "Wi-Fi in use", "Listens again once the goggles' Wi-Fi or the Network mod is off");
+            } else if (rc) {
+                say("%s", err);
+                if (++failures >= TG_BACKPACK_RADIO_TRIES) say("given up: switch the mod off and on to try again");
+                status("red", "No radio", err);
+            } else {
+                open_ = 1;
+                failures = 0;
+                waiting = 0;
+                say("listening on channel 1");
+                status("green", "Listening", *said ? said : "Waiting for the radio");
+            }
+        }
+        osd_due(&osd, now);
+        if (!open_) { usleep(200000); continue; }
+        /* lines come in a burst, and the chip has few buffers */
+        const int n = radio_receive(frame, now < burst ? TG_BACKPACK_OSD_BURST_POLL_MS : 100);
+        if (n < 0) {
+            say(n == RADIO_BUSY ? "another Wi-Fi started: stopped listening" : "the Wi-Fi was lost");
+            radio_close();
+            open_ = 0;
+            osd_blank(&osd);
+            retry = mono_ms() + TG_BACKPACK_RADIO_RETRY_MS;
+            status("amber", "Not listening", n == RADIO_BUSY ? "The goggles' Wi-Fi is in use" : "The Wi-Fi was lost");
+            continue;
+        }
+        const uint8_t *body;
+        size_t size;
+        if (n == 0 || !espnow_body(frame, (size_t)n, uid, &body, &size)) continue;
+        static msg_stream_t stream;
+        stream.n = 0;                       /* a message never spans two frames */
+        for (size_t k = 0; k < size; k++) {
+            msg_t_ m;
+            if (!msg_feed(&stream, body[k], &m)) continue;
+            if (m.kind == MSG_OSD) {            /* not a command: it may come between a command's repeats */
+                burst = mono_ms() + TG_BACKPACK_OSD_BURST_MS;
+                if (show_osd) {
+                    osd_take(&osd, &m, mono_ms());
+                    if (!texts++) say("OSD messages from the radio");
+                }
+                continue;
+            }
+            const int repeated = msg_same(&m, &heard) && mono_ms() - heard_at < TG_BACKPACK_RADIO_REPEAT_MS;
+            heard = m;
+            heard_at = mono_ms();
+            if (repeated) continue;
+            if (m.kind == MSG_CHANNEL && on("channel")) act_channel(TG_PATH_ANALOG_DIR, &m, said, sizeof said);
+            else if (m.kind == MSG_RECORD && on("record") && act_record_wanted(&radio_rec, m.record)) {
+                if (!m.record && m.delay_s) {
+                    due = mono_ms() + m.delay_s * 1000LL;
+                    snprintf(said, sizeof said, "REC stops in %d s", m.delay_s);
+                } else {
+                    due = 0;
+                    if (act_record(TG_PATH_ANALOG_DIR, m.record, said, sizeof said)) {
+                        heard.kind = MSG_NONE;          /* the radio's repeat is another try */
+                        if (!m.record) {                /* a stop is owed: tried again without the radio too */
+                            radio_rec = 1;
+                            due = mono_ms() + TG_BACKPACK_RADIO_RETRY_MS;
+                        }
+                    }
+                }
+            } else continue;
+            if (strcmp(said, last)) {           /* the radio repeats itself */
+                say("%s", said);
+                status("green", "Listening", said);
+                snprintf(last, sizeof last, "%s", said);
+            }
+        }
+    }
+    if (open_) radio_close();
+    osd_close(&osd);
+    say("down");
+}
+
+static int up(void) {
+    if (running()) return 0;
+    mkdir(g_run, 0755);
+    const pid_t pid = fork();
+    if (pid < 0) { perror("backpack: fork"); return 1; }
+    if (pid) return 0;
+    setsid();
+    const int null = open("/dev/null", O_RDWR);
+    if (null >= 0) { dup2(null, 0); dup2(null, 1); dup2(null, 2); if (null > 2) close(null); }
+    char lock_path[240], self[80];
+    snprintf(lock_path, sizeof lock_path, "%s.lock", g_state);
+    const int lock = open(lock_path, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    if (lock < 0 || flock(lock, LOCK_EX | LOCK_NB)) _exit(0);       /* another one is coming up */
+    unlink(g_log);
+    tg_status_self(self, sizeof self);
+    if (tg_status_store(g_state, self)) _exit(1);
+    run();
+    unlink(g_status);
+    unlink(g_state);
+    _exit(0);
+}
+
+static int down(void) {
+    const pid_t pid = running();
+    if (!pid) return 0;
+    kill(pid, SIGTERM);
+    for (int i = 0; i < 200 && running(); i++) usleep(50000);      /* it unloads the driver */
+    if (running()) {
+        kill(pid, SIGKILL);
+        static osd_t osd;
+        osd_open(&osd, TG_PATH_ANALOG_DIR "/" TG_BACKPACK_ANALOG_OSD_FILE);   /* its text would stay on the picture */
+        osd_close(&osd);
+    }
+    unlink(g_status);
+    unlink(g_state);
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    const char *cmd = argc > 1 ? argv[1] : "";
+    paths();
+    if (!strcmp(cmd, "up")) return up();
+    if (!strcmp(cmd, "down")) return down();
+    if (!strcmp(cmd, "toggle")) return running() ? down() : up();
+    fprintf(stderr, "usage: backpack up|down|toggle\n");
+    return 2;
+}
