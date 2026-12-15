@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-/* The radio's OSD messages, kept as a grid and left for the analog picture to draw (mods/analog/view/osd_file.h).
+/* The radio's OSD messages, kept as a grid and left for the analog picture to draw (osd_file.h).
  * As on the goggles they were made for, clearing and writing show at the next draw. */
 #ifndef BACKPACK_OSD_H
 #define BACKPACK_OSD_H
-#include "../../analog/view/osd_file.h"
+#include "osd_file.h"
 #include "msg.h"
 
 typedef struct {
