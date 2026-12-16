@@ -8,6 +8,7 @@
 #include "../src/msg.c"
 #include "../src/osd.c"
 #include "../src/owner.c"
+#include "../src/ptr.c"
 #include "../src/ring.c"
 
 static int failed;
@@ -427,6 +428,53 @@ static void patching(const char *dir) {
     CHECK(driver_patch(src, dst, sizeof data, sizeof data - 2, 0, 0, err, sizeof err), "an offset past the end: refused");
 }
 
+/* What the goggles send: SET_PTR as ExpressLRS's head trackers build it (tools/elrs_backpack.py of g3-elrs-headtracker,
+ * from Backpack's src/module_base.cpp), the ask for the radio's cached state, and the ESP-NOW frame around them */
+static void head_tracking(void) {
+    static const struct { float yaw, pitch, roll; uint8_t want[15]; } v[] = {
+        { 0, 0, 0, { 0x24, 0x58, 0x3c, 0x00, 0x83, 0x03, 0x06, 0x00, 0xdf, 0x03, 0xdf, 0x03, 0xdf, 0x03, 0x33 } },
+        { 10, -5, 0, { 0x24, 0x58, 0x3c, 0x00, 0x83, 0x03, 0x06, 0x00, 0xb3, 0x03, 0xdf, 0x03, 0xc9, 0x03, 0x45 } },
+        { -90, 45, -30, { 0x24, 0x58, 0x3c, 0x00, 0x83, 0x03, 0x06, 0x00, 0x6f, 0x05, 0x5a, 0x03, 0xa7, 0x04, 0x8a } },
+        { 179.5f, -180, 12.25f, { 0x24, 0x58, 0x3c, 0x00, 0x83, 0x03, 0x06, 0x00, 0xc1, 0x00, 0x15, 0x04, 0xbf, 0x00, 0x46 } },
+        { -0.5f, 0.25f, -0.75f, { 0x24, 0x58, 0x3c, 0x00, 0x83, 0x03, 0x06, 0x00, 0xe1, 0x03, 0xdc, 0x03, 0xe0, 0x03, 0xd0 } },
+    };
+    for (size_t i = 0; i < sizeof v / sizeof *v; i++) {
+        uint8_t got[16];
+        CHECK(ptr_packet(got, v[i].yaw, v[i].pitch, v[i].roll) == 15 && !memcmp(got, v[i].want, 15), "SET_PTR as ExpressLRS sends it");
+    }
+    uint8_t a[16], b[16];
+    ptr_packet(a, 190, 0, 0);
+    ptr_packet(b, -170, 0, 0);
+    CHECK(!memcmp(a, b, 15), "past half a turn, the other side");
+    CHECK(ptr_wrap(-540) == 180 || ptr_wrap(-540) == -180, "wrapped");
+
+    /* the radio's HT switch, as its backpack says it */
+    msg_stream_t s = { .n = 0 };
+    msg_t_ m;
+    uint8_t p[16];
+    const uint8_t on = 1, off = 0;
+    CHECK(feed(&s, p, packet(p, MSP_ELRS_SET_HEAD_TRACKING, &on, 1), &m) == 1 && m.kind == MSG_HEAD_TRACKING && m.enabled == 1, "HT on");
+    CHECK(feed(&s, p, packet(p, MSP_ELRS_SET_HEAD_TRACKING, &off, 1), &m) == 1 && m.kind == MSG_HEAD_TRACKING && m.enabled == 0, "HT off");
+    msg_t_ m2 = m;
+    m2.enabled = 1;
+    CHECK(!msg_same(&m, &m2), "on and off differ");
+
+    /* what we send reads back as sent */
+    const uint8_t zero = 0;
+    const size_t n = msg_command(p, MSP_ELRS_REQU_VTX_PKT, &zero, 1);
+    CHECK(n == 10 && feed(&s, p, n, &m) == 1 && m.function == MSP_ELRS_REQU_VTX_PKT, "the ask for the cached state");
+
+    /* in a frame from the UID, to everyone, read back by the receiving side */
+    static const uint8_t everyone[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+    uint8_t f[RING_FRAME];
+    const size_t len = espnow_frame(f, sizeof f, everyone, UID_TEST, v[1].want, 15);
+    const uint8_t *body;
+    size_t size;
+    CHECK(len == 32 + 7 + 15 && espnow_body(f, len, UID_TEST, &body, &size) && size == 15 && !memcmp(body, v[1].want, 15), "an ESP-NOW frame");
+    CHECK(!memcmp(f + 16, UID_TEST, 6), "the BSSID is the UID: cfg80211 lets it out of our AP");
+    CHECK(espnow_frame(f, 40, everyone, UID_TEST, v[1].want, 15) == 0, "too small a buffer: nothing");
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) return 2;
     parsing();
@@ -437,5 +485,6 @@ int main(int argc, char **argv) {
     sharing(argv[1]);
     patching(argv[1]);
     ringing();
+    head_tracking();
     return failed;
 }

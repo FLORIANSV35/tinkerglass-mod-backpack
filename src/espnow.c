@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+#include <stdlib.h>
 #include <string.h>
 
 #include "espnow.h"
@@ -72,4 +73,25 @@ int espnow_body(const uint8_t *f, size_t n, const uint8_t uid[6], const uint8_t 
     *body = e + 7;
     *size = (size_t)e[1] - 5;
     return 1;
+}
+
+size_t espnow_frame(uint8_t *f, size_t cap, const uint8_t da[6], const uint8_t sa[6], const uint8_t *body, size_t n) {
+    static const uint8_t oui[] = { 0x18, 0xfe, 0x34 };
+    if (n > 250 || VENDOR + 7 + n > cap) return 0;
+    memset(f, 0, HEADER);
+    f[0] = 0xd0;                            /* management, action; duration and sequence: the firmware's */
+    memcpy(f + 4, da, 6);
+    memcpy(f + 10, sa, 6);
+    memcpy(f + 16, sa, 6);
+    f[HEADER] = 0x7f;                       /* vendor specific, Espressif */
+    memcpy(f + HEADER + 1, oui, 3);
+    for (int i = 0; i < 4; i++) f[HEADER + 4 + i] = (uint8_t)rand();
+    uint8_t *e = f + VENDOR;
+    e[0] = 0xdd;
+    e[1] = (uint8_t)(5 + n);
+    memcpy(e + 2, oui, 3);
+    e[5] = 4;                               /* ESP-NOW */
+    e[6] = 1;                               /* version */
+    memcpy(e + 7, body, n);
+    return VENDOR + 7 + n;
 }

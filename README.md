@@ -1,10 +1,11 @@
 # ELRS Backpack (`backpack`)
 
-The goggles follow an ExpressLRS radio over their own Wi-Fi: nothing to plug in, nothing to change on the radio or
-on other receivers.
+The goggles and an ExpressLRS radio talk over the goggles' own Wi-Fi: nothing to plug in, nothing to change on the
+radio or on other receivers.
 
 ```
 radio (TX backpack) ))) ESP-NOW ))) goggles' Wi-Fi ─► backpack ─► Analog FPV: channel, recording, text
+                    (((         (((                ◄─ backpack ◄─ goggles' IMU (core.hub): head tracking
 ```
 
 Status: **alpha.** On goggles (firmware 01.00.1600), the channel change and the recording from a radio work, and a
@@ -14,7 +15,7 @@ session.
 
 ## Using it
 
-1. Install the mod with the Analog FPV mod (0.5 or 0.6). The channel works with any of them; the recording and the text need an Analog FPV that reads `rec-toggle` and `osd` in its data folder, which the published one does not yet (tinkerglass-org/tinkerglass-mod-analog pull requests 10 and 11).
+1. Install the mod. For the channel, REC and OSD also the Analog FPV mod (0.5 or 0.6): the channel works with any of them; the recording and the text need an Analog FPV that reads `rec-toggle` and `osd` in its data folder, which the published one does not yet (tinkerglass-org/tinkerglass-mod-analog pull requests 10 and 11).
 2. Give it the radio's ExpressLRS bind phrase, in its settings (web app, or `tg config`).
 3. Turn off the goggles' own Wi-Fi.
 4. **More > tinkerglass > Mods > ELRS Backpack**: on. Home shows whether it is listening.
@@ -26,6 +27,32 @@ session.
 | ExpressLRS OSD messages | The text shows over the analog picture, and in its recordings, until it is cleared or the mod is off |
 
 Channels outside 5470 to 5969 MHz (band L1 to L4) are refused: the goggles' radio does not take them.
+
+## Head tracking
+
+The goggles send the head's movement to the radio as ExpressLRS's own head trackers do (HDZero and the like), so a
+radio set up for those works as it is, with DJI digital as with analog.
+
+| On the radio (ExpressLRS Lua > Backpack) | |
+|---|---|
+| **HT Enable** | a switch (AUX): on, the goggles recenter and send; off, they stop. `On`: always, recenter from the goggles |
+| **HT Start Channel** | `EdgeTX`: the trainer inputs TR1 to TR3 for the mixer; or the AUX channels from there |
+
+Scale, reverse and limit the axes in the radio's mixer. The angles go as ExpressLRS sends them: -180 to 180 degrees
+over the whole channel, pan the negated yaw, all three relative to where the head looked when it was recentered.
+
+On the goggles: **Mods > ELRS Backpack**, the **Head tracking** setting (on by default) and **Recenter head
+tracking**. Home says **Head tracking** while it sends.
+
+Nothing is sent unless the radio's HT switch is on. When the goggles' motion sensor is quiet for 200 ms, the mod is
+switched off or the radio is lost, the sending stops: it never repeats an old position. The radio lets go of the
+channels a second after the last one. The motion sensor runs only while head tracking is sent.
+
+As it starts listening, the mod asks the radio's backpack for what it keeps (`MSP_ELRS_REQU_VTX_PKT`): the state of
+the HT switch, which the radio sends only when it changes, and the last VTx channel, which analog then takes as if
+Send VTx was pressed.
+
+Without the Analog FPV mod, head tracking works alone: the channel, REC and OSD have nobody to ask and do nothing.
 
 ## OSD messages
 
@@ -45,8 +72,12 @@ Linux in any mode. They stay in the chip's receive buffers, so the mod:
 
 1. loads a copy of DJI's Wi-Fi driver with one word changed, its log level (at DJI's it writes three kernel lines per
    command and the goggles keep the kernel log on flash), gives the interface the bind phrase's UID as its address and holds channel 1
-   with a Wi-Fi Direct device (no network appears);
-2. reads the receive buffers about 30 times a second with the driver's factory command that reads a register, which
+   as a hidden access point: its beacon has no name, it announces WPA2 and nothing on the goggles runs the handshake,
+   so nobody can join it. It is there because Linux sends ESP-NOW (vendor action frames) only from an access point
+   whose address is the frame's BSSID; the kernel stops it if the mod dies;
+2. sends to the radio's backpack from the UID, to everyone: the backpack checks only the sender, and a frame to the
+   UID would be addressed to the goggles themselves;
+3. reads the receive buffers about 30 times a second with the driver's factory command that reads a register, which
    takes any address, and keeps the new ESP-NOW frames from that UID.
 
 The buffers' places are those of firmware 01.00.1600 (`contract.json`); the mod does not start on a driver of another

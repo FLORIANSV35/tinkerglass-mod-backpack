@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-/* The goggles' own Wi-Fi as a receiver of ESP-NOW frames: DJI's driver, quietened, holding channel 1. */
+/* The goggles' own Wi-Fi as a receiver and sender of ESP-NOW frames: DJI's driver, quietened, holding channel 1. */
 #ifndef BACKPACK_RADIO_H
 #define BACKPACK_RADIO_H
 #include <stddef.h>
@@ -16,6 +16,9 @@ void radio_cancel(void);
 /* frame: RING_FRAME bytes. A frame's length (802.11, no FCS), 0 none (then it sleeps ms after its reads), RADIO_BUSY once another
  * Wi-Fi has started, -1 the radio is lost */
 int radio_receive(uint8_t *frame, int ms);
+
+/* An MSP packet to the radio's backpack, from any thread: 0 sent, -1 not (no radio, or refused) */
+int radio_send(const uint8_t *msp, size_t n);
 
 /* Gives the radio back: unloads the copy, unless another Wi-Fi is using it by now */
 void radio_close(void);
