@@ -51,6 +51,9 @@ static msg_t_ decode(const uint8_t *p, size_t size) {
         m.kind = MSG_RECORD;
         m.record = d[0] != 0;
         m.delay_s = size >= 3 ? d[1] | d[2] << 8 : 0;
+    } else if (command && m.function == MSP_ELRS_SET_HEAD_TRACKING && size >= 1) {
+        m.kind = MSG_HEAD_TRACKING;
+        m.enabled = d[0] != 0;
     } else if (command && m.function == MSP_ELRS_SET_OSD && size >= 1) {
         if (d[0] == MSP_OSD_WRITE && size >= 4) {
             m.row = d[1];
@@ -83,6 +86,21 @@ int msg_feed(msg_stream_t *s, uint8_t byte, msg_t_ *out) {
     return 1;
 }
 
+size_t msg_command(uint8_t *out, uint16_t function, const uint8_t *payload, size_t n) {
+    out[0] = '$';
+    out[1] = 'X';
+    out[2] = '<';
+    out[3] = 0;
+    out[4] = (uint8_t)function;
+    out[5] = (uint8_t)(function >> 8);
+    out[6] = (uint8_t)n;
+    out[7] = (uint8_t)(n >> 8);
+    memcpy(out + 8, payload, n);
+    out[8 + n] = crc8_d5(out + 3, 5 + n);
+    return 9 + n;
+}
+
 int msg_same(const msg_t_ *a, const msg_t_ *b) {
-    return a->kind == b->kind && a->mhz == b->mhz && a->record == b->record && a->delay_s == b->delay_s;
+    return a->kind == b->kind && a->mhz == b->mhz && a->record == b->record && a->delay_s == b->delay_s &&
+           a->enabled == b->enabled;
 }

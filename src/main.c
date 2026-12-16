@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-/* backpack toggle|up|down. Up, it stays: its pid is in the state file (the menu's switch follows it), and it
- * listens to the radio's backpack over the goggles' Wi-Fi until it is stopped or the session ends. */
+/* backpack toggle|up|down|recenter. Up, it stays: its pid is in the state file (the menu's switch follows it), and it
+ * listens to the radio's backpack over the goggles' Wi-Fi until it is stopped or the session ends, sending it the
+ * head's movement while the radio's HT switch is on (ht.c). recenter: straight ahead is where the head looks now. */
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -16,6 +17,7 @@
 
 #include "act.h"
 #include "espnow.h"
+#include "ht.h"
 #include "msg.h"
 #include "osd.h"
 #include "radio.h"
@@ -27,6 +29,7 @@
 static char g_run[160], g_config[192], g_state[224], g_status[224], g_log[224];
 static volatile sig_atomic_t g_stop;
 static void on_stop(int s) { (void)s; g_stop = 1; radio_cancel(); }
+static void on_recenter(int s) { (void)s; ht_recenter(); }
 
 static void paths(void) {
     const char *run = getenv("TG_RUN_DIR"), *cfg = getenv("TG_CONFIG_FILE");
@@ -95,6 +98,32 @@ static int on(const char *key) {
     return v[0] == '1';
 }
 
+/* The analog mod is installed: its data folder exists. Without it the channel, REC and OSD have nobody to ask */
+static int analog(void) { return access(TG_PATH_ANALOG_DIR, F_OK) == 0; }
+
+/* Home while the radio is held: head tracking first, else the radio's last word */
+static void listening(const char *said, int ht_switch_now) {
+    switch (ht_state()) {
+    case HT_SENDING:
+        status("green", "Head tracking", ht_recentered() ? "Recentered: straight ahead is where you look now"
+                                                         : "Sending the head's movement to the radio");
+        return;
+    case HT_NO_IMU:
+        status("amber", "No head tracking", "The goggles' motion sensor does not answer");
+        return;
+    case HT_IDLE:
+        if (!*said && ht_switch_now == 0) { status("green", "Listening", "Head tracking waits for the radio's HT switch"); return; }
+        break;
+    default:
+        break;
+    }
+    status("green", "Listening", *said ? said : "Waiting for the radio");
+}
+
+static const char *ht_words(ht_state_t s) {
+    return s == HT_SENDING ? "head tracking: sending" : s == HT_NO_IMU ? "head tracking: no IMU sample" : "head tracking: not sending";
+}
+
 /* The running one's pid, 0 none */
 static pid_t running(void) {
     char text[128] = { 0 };
@@ -124,6 +153,9 @@ static void run(void) {
     sigaction(SIGTERM, &sa, NULL);
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGHUP, &sa, NULL);
+    sa.sa_handler = on_recenter;
+    sa.sa_flags = SA_RESTART;
+    sigaction(SIGUSR1, &sa, NULL);
     signal(SIGPIPE, SIG_IGN);
 
     static uint8_t frame[RING_FRAME], uid[6];
@@ -133,12 +165,17 @@ static void run(void) {
     msg_t_ heard = { .kind = MSG_NONE };
     long long heard_at = 0;
     long long due = 0, retry = 0, reread = 0, burst = 0;      /* due: a delayed stop of the recording */
+    int ht_on = 0, ht_sw = -1, asks = 0, answered = 0;         /* asks: for the radio's cached state, until it answers */
+    long long ask_at = 0;
+    ht_state_t ht_was = HT_OFF;
     say("up");
+    if (ht_start()) say("head tracking cannot start its thread");
     osd_open(&osd, TG_PATH_ANALOG_DIR "/" TG_BACKPACK_ANALOG_OSD_FILE);
     while (!g_stop) {
         const long long now = mono_ms();
         if (now >= reread) {
             reread = now + 1000;
+            ht_on = on("head_tracking");
             const int want = on("osd");
             if (show_osd && !want) osd_blank(&osd);
             show_osd = want;
@@ -154,6 +191,7 @@ static void run(void) {
                 espnow_uid(phrase, uid);
                 radio_rec = 0;                  /* and another radio's recording */
                 due = 0;
+                ht_switch(ht_sw = -1);          /* and its head tracking */
             }
             if (!*phrase) status("amber", "No bind phrase", "Set the radio's ExpressLRS bind phrase in this mod's settings");
         }
@@ -164,7 +202,7 @@ static void run(void) {
                 else radio_rec = 0;
                 if (strcmp(said, last)) {
                     say("%s", said);
-                    if (open_) status("green", "Listening", said);      /* else Home says why there is no radio */
+                    if (open_) listening(said, ht_sw);                  /* else Home says why there is no radio */
                     snprintf(last, sizeof last, "%s", said);
                 }
             }
@@ -184,18 +222,38 @@ static void run(void) {
                 open_ = 1;
                 failures = 0;
                 waiting = 0;
+                asks = answered = 0;
+                ask_at = now;
                 say("listening on channel 1");
-                status("green", "Listening", *said ? said : "Waiting for the radio");
+                listening(said, ht_sw);
             }
         }
         osd_due(&osd, now);
+        ht_set(ht_on, open_);
+        if (open_) {
+            const ht_state_t s = ht_state();
+            if (s != ht_was && (s == HT_SENDING || s == HT_NO_IMU || ht_was == HT_SENDING || ht_was == HT_NO_IMU)) say("%s", ht_words(s));
+            ht_was = s;
+            listening(said, ht_sw);     /* written only when it changes */
+        }
         if (!open_) { usleep(200000); continue; }
+        /* the radio's backpack keeps its last VTx and head tracking packets and sends them again when asked: that
+         * is how a receiver learns the HT switch, which the radio sends only when it changes */
+        if (!answered && asks < TG_BACKPACK_HT_ASK_TRIES && now >= ask_at) {
+            static const uint8_t zero = 0;
+            uint8_t req[16];
+            radio_send(req, msg_command(req, MSP_ELRS_REQU_VTX_PKT, &zero, 1));
+            asks++;
+            ask_at = now + TG_BACKPACK_HT_ASK_MS;
+        }
         /* lines come in a burst, and the chip has few buffers */
         const int n = radio_receive(frame, now < burst ? TG_BACKPACK_OSD_BURST_POLL_MS : 100);
         if (n < 0) {
             say(n == RADIO_BUSY ? "another Wi-Fi started: stopped listening" : "the Wi-Fi was lost");
+            ht_set(ht_on, 0);
             radio_close();
             open_ = 0;
+            ht_switch(ht_sw = -1);
             osd_blank(&osd);
             retry = mono_ms() + TG_BACKPACK_RADIO_RETRY_MS;
             status("amber", "Not listening", n == RADIO_BUSY ? "The goggles' Wi-Fi is in use" : "The Wi-Fi was lost");
@@ -217,12 +275,18 @@ static void run(void) {
                 }
                 continue;
             }
+            answered = 1;
+            if (m.kind == MSG_HEAD_TRACKING) {      /* a state, not a command: never a repeat to drop */
+                if (m.enabled != ht_sw) say("the radio's HT switch is %s", m.enabled ? "on" : "off");
+                ht_switch(ht_sw = m.enabled);
+                continue;
+            }
             const int repeated = msg_same(&m, &heard) && mono_ms() - heard_at < TG_BACKPACK_RADIO_REPEAT_MS;
             heard = m;
             heard_at = mono_ms();
             if (repeated) continue;
-            if (m.kind == MSG_CHANNEL && on("channel")) act_channel(TG_PATH_ANALOG_DIR, &m, said, sizeof said);
-            else if (m.kind == MSG_RECORD && on("record") && act_record_wanted(&radio_rec, m.record)) {
+            if (m.kind == MSG_CHANNEL && on("channel") && analog()) act_channel(TG_PATH_ANALOG_DIR, &m, said, sizeof said);
+            else if (m.kind == MSG_RECORD && on("record") && analog() && act_record_wanted(&radio_rec, m.record)) {
                 if (!m.record && m.delay_s) {
                     due = mono_ms() + m.delay_s * 1000LL;
                     snprintf(said, sizeof said, "REC stops in %d s", m.delay_s);
@@ -239,11 +303,12 @@ static void run(void) {
             } else continue;
             if (strcmp(said, last)) {           /* the radio repeats itself */
                 say("%s", said);
-                status("green", "Listening", said);
+                listening(said, ht_sw);
                 snprintf(last, sizeof last, "%s", said);
             }
         }
     }
+    ht_stop();                          /* before the radio goes: it sends on it */
     if (open_) radio_close();
     osd_close(&osd);
     say("down");
@@ -263,6 +328,7 @@ static int up(void) {
     const int lock = open(lock_path, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
     if (lock < 0 || flock(lock, LOCK_EX | LOCK_NB)) _exit(0);       /* another one is coming up */
     unlink(g_log);
+    signal(SIGUSR1, SIG_IGN);           /* a Recenter before run() handles it must not end us */
     tg_status_self(self, sizeof self);
     if (tg_status_store(g_state, self)) _exit(1);
     run();
@@ -293,6 +359,11 @@ int main(int argc, char **argv) {
     if (!strcmp(cmd, "up")) return up();
     if (!strcmp(cmd, "down")) return down();
     if (!strcmp(cmd, "toggle")) return running() ? down() : up();
-    fprintf(stderr, "usage: backpack up|down|toggle\n");
+    if (!strcmp(cmd, "recenter")) {
+        const pid_t pid = running();
+        if (!pid) { fprintf(stderr, "backpack: not running\n"); return 1; }
+        return kill(pid, SIGUSR1) ? 1 : 0;
+    }
+    fprintf(stderr, "usage: backpack up|down|toggle|recenter\n");
     return 2;
 }

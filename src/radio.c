@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /* DJI's driver, from a copy that does not log: at its level it writes three kernel lines for each command, the
  * goggles keep the kernel log on flash, and listening is hundreds of commands a second. The interface takes the UID as its MAC, so the chip acknowledges the radio's frames,
- * and a P2P device holds channel 1. No frame reaches Linux that way: they are read from the chip's memory
- * (ring.c), with the driver's factory command that reads a register, which takes any address. */
+ * and becomes a hidden access point on channel 1, which holds the channel and is the one kind of interface cfg80211
+ * lets send ESP-NOW (vendor action frames: only from an AP whose address is the frame's BSSID). Nobody can join it:
+ * it announces WPA2 and nothing runs the handshake. No received frame reaches Linux that way: they are read from the
+ * chip's memory (ring.c), with the driver's factory command that reads a register, which takes any address. */
 #define _GNU_SOURCE
 #include <ctype.h>
 #include <dirent.h>
@@ -14,6 +16,7 @@
 #include <net/if.h>
 #include <net/if_arp.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,6 +29,7 @@
 #include <unistd.h>
 
 #include "driver.h"
+#include "espnow.h"
 #include "owner.h"
 #include "radio.h"
 #include "ring.h"
@@ -40,19 +44,20 @@
 #define CHECK_MS 250
 
 static struct {
-    int cmd, events[2];                 /* netlink for commands; the registrations on the interface and the P2P device */
+    int cmd, events;                    /* netlink for commands (it owns the AP: closing it stops the AP); the registration */
+    int tx;                             /* netlink for radio_send, from another thread; under tx_lock */
+    pthread_mutex_t tx_lock;
     uint16_t nl80211, npi;
     int ifindex, loaded, had_stock;
     char ifname[IFNAMSIZ];
     uint8_t mac[6];                     /* the interface's before the UID */
+    uint8_t uid[6];
     int has_mac;
-    uint64_t wdev;                      /* the P2P device */
-    long long renew, checked;
-    int refused;                        /* renewals of the channel in a row that failed */
+    long long checked;
     uint32_t seq;
     ring_t ring;
     char run[200];
-} g = { .cmd = -1, .events = { -1, -1 } };
+} g = { .cmd = -1, .events = -1, .tx = -1, .tx_lock = PTHREAD_MUTEX_INITIALIZER };
 
 static long long mono_ms(void) {
     struct timespec t;
@@ -197,7 +202,9 @@ static void restore_interface(void) {
     close(s);
 }
 
-/* down, the UID as its address, up */
+static int set_type(uint32_t type);
+
+/* down, the UID as its address, an access point, up */
 static int interface_up(const uint8_t uid[6]) {
     const int s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
     if (s < 0) return -1;
@@ -216,6 +223,7 @@ static int interface_up(const uint8_t uid[6]) {
     r.ifr_hwaddr.sa_family = ARPHRD_ETHER;
     memcpy(r.ifr_hwaddr.sa_data, uid, 6);
     if (!rc) rc = ioctl(s, SIOCSIFHWADDR, &r);
+    if (!rc) rc = set_type(NL80211_IFTYPE_AP);
     memset(&r.ifr_ifru, 0, sizeof r.ifr_ifru);
     r.ifr_flags = flags | IFF_UP;
     if (!rc) rc = ioctl(s, SIOCSIFFLAGS, &r);
@@ -237,7 +245,7 @@ static void start(msg_t *m, uint16_t family, uint8_t cmd) {
     m->n.nlmsg_len = NLMSG_LENGTH(GENL_HDRLEN);
     m->n.nlmsg_type = family;
     m->n.nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK;
-    m->n.nlmsg_seq = ++g.seq;
+    m->n.nlmsg_seq = __atomic_add_fetch(&g.seq, 1, __ATOMIC_RELAXED);      /* two threads ask */
     m->g.cmd = cmd;
     m->g.version = 1;
 }
@@ -261,7 +269,7 @@ static int open_netlink(void) {
 
 /* Sends and waits for the kernel's verdict, 0 or a negative errno; got sees each reply before it */
 static int ask(int fd, msg_t *m, void (*got)(struct nlmsghdr *, void *), void *arg) {
-    static uint32_t buf[8192];
+    uint32_t buf[8192];
     if (send(fd, m, m->n.nlmsg_len, 0) < 0) return -errno;
     for (;;) {
         struct pollfd p = { fd, POLLIN, 0 };
@@ -288,57 +296,69 @@ static uint16_t family(const char *name) {
     return ask(g.cmd, &m, on_family, &id) ? 0 : id;
 }
 
-static void on_wdev(struct nlmsghdr *h, void *arg) {
-    (void)arg;
-    EACH_ATTR(a, h)
-        if ((a->nla_type & NLA_TYPE_MASK) == NL80211_ATTR_WDEV) memcpy(&g.wdev, DATA(a), 8);
-}
-
-/* A P2P device of our own: the only kind that may stay on a channel while nothing is associated. The kernel
- * removes it when the socket closes */
-static int p2p_device(const uint8_t uid[6]) {
-    char path[96];
-    unsigned phy = 0;
-    snprintf(path, sizeof path, "/sys/class/net/%s/phy80211/index", g.ifname);
-    FILE *f = fopen(path, "r");
-    if (!f) return -1;
-    const int read_ok = fscanf(f, "%u", &phy) == 1;
-    fclose(f);
-    if (!read_ok) return -1;
-    uint8_t mac[6];
-    memcpy(mac, uid, 6);
-    mac[0] |= 2;                                                /* its own, locally administered */
+static int set_type(uint32_t type) {
     msg_t m;
-    start(&m, g.nl80211, NL80211_CMD_NEW_INTERFACE);
-    put32(&m, NL80211_ATTR_WIPHY, phy);
-    put(&m, NL80211_ATTR_IFNAME, "p2p-elrs", 9);
-    put32(&m, NL80211_ATTR_IFTYPE, NL80211_IFTYPE_P2P_DEVICE);
-    put(&m, NL80211_ATTR_MAC, mac, 6);
-    put(&m, NL80211_ATTR_SOCKET_OWNER, NULL, 0);
-    g.wdev = 0;
-    if (ask(g.cmd, &m, on_wdev, NULL) || !g.wdev) return -1;
-    start(&m, g.nl80211, NL80211_CMD_START_P2P_DEVICE);
-    put(&m, NL80211_ATTR_WDEV, &g.wdev, 8);
+    start(&m, g.nl80211, NL80211_CMD_SET_INTERFACE);
+    put32(&m, NL80211_ATTR_IFINDEX, (uint32_t)g.ifindex);
+    put32(&m, NL80211_ATTR_IFTYPE, type);
     return ask(g.cmd, &m, NULL, NULL) ? -1 : 0;
 }
 
-static int stay_on_channel(void) {
+/* The hidden AP: a beacon with an empty SSID, every beacon_tu, WPA2-PSK announced. Owned by g.cmd: the kernel stops
+ * it when that socket closes, a crash included */
+static int access_point(const uint8_t uid[6]) {
+    static const uint8_t rates[] = { 1, 8, 0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24 }, ext[] = { 50, 4, 0x30, 0x48, 0x60, 0x6c },
+                         rsn[] = { 48, 20, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 2, 0, 0 };
+    uint8_t head[64] = { 0x80, 0 }, tail[sizeof ext + sizeof rsn];
+    int h = 4;
+    memset(head + h, 0xff, 6);                          /* to everyone, from the UID, BSSID the UID */
+    memcpy(head + h + 6, uid, 6);
+    memcpy(head + h + 12, uid, 6);
+    h += 18 + 2 + 8;                                    /* sequence and timestamp: the firmware's */
+    head[h++] = TG_BACKPACK_RADIO_BEACON_TU & 0xff;
+    head[h++] = TG_BACKPACK_RADIO_BEACON_TU >> 8;
+    head[h++] = 0x11;                                   /* ESS, privacy */
+    head[h++] = 0;
+    head[h++] = 0;                                      /* SSID: hidden, zero length */
+    head[h++] = 0;
+    memcpy(head + h, rates, sizeof rates);
+    h += sizeof rates;
+    head[h++] = 3;                                      /* DS parameter: the channel */
+    head[h++] = 1;
+    head[h++] = (uint8_t)((TG_BACKPACK_RADIO_CHANNEL_MHZ - 2407) / 5);
+    memcpy(tail, ext, sizeof ext);
+    memcpy(tail + sizeof ext, rsn, sizeof rsn);
+    char ssid[16];
+    snprintf(ssid, sizeof ssid, "elrs-%02x%02x%02x", uid[3], uid[4], uid[5]);
     msg_t m;
-    start(&m, g.nl80211, NL80211_CMD_REMAIN_ON_CHANNEL);
-    put(&m, NL80211_ATTR_WDEV, &g.wdev, 8);
+    start(&m, g.nl80211, NL80211_CMD_START_AP);
+    put32(&m, NL80211_ATTR_IFINDEX, (uint32_t)g.ifindex);
+    put(&m, NL80211_ATTR_BEACON_HEAD, head, h);
+    put(&m, NL80211_ATTR_BEACON_TAIL, tail, (int)sizeof tail);
+    put32(&m, NL80211_ATTR_BEACON_INTERVAL, TG_BACKPACK_RADIO_BEACON_TU);
+    put32(&m, NL80211_ATTR_DTIM_PERIOD, 1);
+    put(&m, NL80211_ATTR_SSID, ssid, (int)strlen(ssid));
+    put32(&m, NL80211_ATTR_HIDDEN_SSID, NL80211_HIDDEN_SSID_ZERO_LEN);
+    put32(&m, NL80211_ATTR_AUTH_TYPE, NL80211_AUTHTYPE_OPEN_SYSTEM);
+    put(&m, NL80211_ATTR_PRIVACY, NULL, 0);
+    put32(&m, NL80211_ATTR_WPA_VERSIONS, NL80211_WPA_VERSION_2);
+    put32(&m, NL80211_ATTR_AKM_SUITES, 0x000fac02);                /* PSK */
+    put32(&m, NL80211_ATTR_CIPHER_SUITES_PAIRWISE, 0x000fac04);    /* CCMP */
+    put32(&m, NL80211_ATTR_CIPHER_SUITE_GROUP, 0x000fac04);
     put32(&m, NL80211_ATTR_WIPHY_FREQ, TG_BACKPACK_RADIO_CHANNEL_MHZ);
-    put32(&m, NL80211_ATTR_DURATION, TG_BACKPACK_RADIO_LISTEN_MS);
-    return ask(g.cmd, &m, NULL, NULL);
+    put32(&m, NL80211_ATTR_CHANNEL_WIDTH, NL80211_CHAN_WIDTH_20_NOHT);
+    put(&m, NL80211_ATTR_SOCKET_OWNER, NULL, 0);
+    return ask(g.cmd, &m, NULL, NULL) ? -1 : 0;
 }
 
-/* The action frames that start as ESP-NOW does, on the interface or on the P2P device */
-static int subscribe(int on_p2p) {
+/* The action frames that start as ESP-NOW does */
+static int subscribe(void) {
     const int fd = open_netlink();
     if (fd < 0) return -1;
     const uint16_t type = 0x00d0;
     msg_t m;
     start(&m, g.nl80211, NL80211_CMD_REGISTER_FRAME);
-    if (on_p2p) put(&m, NL80211_ATTR_WDEV, &g.wdev, 8); else put32(&m, NL80211_ATTR_IFINDEX, (uint32_t)g.ifindex);
+    put32(&m, NL80211_ATTR_IFINDEX, (uint32_t)g.ifindex);
     put(&m, NL80211_ATTR_FRAME_TYPE, &type, 2);
     put(&m, NL80211_ATTR_FRAME_MATCH, "\x7f\x18\xfe\x34", 4);
     if (ask(fd, &m, NULL, NULL) == 0) return fd;
@@ -381,21 +401,20 @@ static int chip_read(void *ctx, uint32_t addr, uint8_t *out, int words) {
 
 static int listen_up(const uint8_t uid[6], char *err, size_t n) {
     const char *what;
+    memcpy(g.uid, uid, 6);
     if (find_interface()) what = "no Wi-Fi interface";
-    else if (interface_up(uid)) what = "cannot bring the interface up";
     else if ((g.cmd = open_netlink()) < 0 || !(g.nl80211 = family("nl80211")) || !(g.npi = family(TG_BACKPACK_RADIO_NPI_FAMILY)))
         what = "no netlink to the driver";
-    else if (p2p_device(uid)) what = "cannot make a P2P device";
-    else if (stay_on_channel()) what = "cannot listen on channel 1";
-    else if ((g.events[0] = subscribe(0)) < 0) what = "cannot register for the frames";
+    else if (interface_up(uid)) what = "cannot bring the interface up";
+    else if (access_point(uid)) what = "cannot hold channel 1";
+    else if ((g.events = subscribe()) < 0) what = "cannot register for the frames";
+    else if (ring_open(&g.ring, uid, chip_read, NULL)) what = "cannot read the Wi-Fi chip";
     else {
-        g.events[1] = subscribe(1);
-        if (ring_open(&g.ring, uid, chip_read, NULL)) what = "cannot read the Wi-Fi chip";
-        else {
-            g.renew = mono_ms() + TG_BACKPACK_RADIO_RENEW_MS;
-            g.refused = 0;
-            return 0;
-        }
+        const int tx = open_netlink();
+        pthread_mutex_lock(&g.tx_lock);
+        g.tx = tx;
+        pthread_mutex_unlock(&g.tx_lock);
+        return 0;
     }
     snprintf(err, n, "%s", what);
     return -1;
@@ -419,19 +438,45 @@ int radio_receive(uint8_t *frame, int ms) {
         if (taken()) return RADIO_BUSY;
         if (!if_nametoindex(g.ifname)) return -1;
     }
-    if (now >= g.renew) {
-        g.refused = stay_on_channel() ? g.refused + 1 : 0;      /* refused while the last one still runs */
-        if (g.refused > 10) return -1;
-        g.renew = now + (g.refused ? CHECK_MS : TG_BACKPACK_RADIO_RENEW_MS);
-    }
     const int n = ring_next(&g.ring, frame);
     if (n == 0) usleep(1000u * (unsigned)(ms < TG_BACKPACK_RADIO_POLL_MS ? ms : TG_BACKPACK_RADIO_POLL_MS));
     return n;
 }
 
+int radio_send(const uint8_t *msp, size_t n) {
+    static const uint8_t everyone[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+    uint8_t frame[RING_FRAME];
+    const size_t len = espnow_frame(frame, sizeof frame, everyone, g.uid, msp, n);
+    if (!len) return -1;
+    msg_t m;
+    int rc = -1;
+    pthread_mutex_lock(&g.tx_lock);
+    if (g.tx >= 0) {
+        start(&m, g.nl80211, NL80211_CMD_FRAME);
+        put32(&m, NL80211_ATTR_IFINDEX, (uint32_t)g.ifindex);
+        put32(&m, NL80211_ATTR_WIPHY_FREQ, TG_BACKPACK_RADIO_CHANNEL_MHZ);
+        put(&m, NL80211_ATTR_FRAME, frame, (int)len);
+        put(&m, NL80211_ATTR_DONT_WAIT_FOR_ACK, NULL, 0);   /* to everyone: nobody acknowledges */
+        rc = ask(g.tx, &m, NULL, NULL) ? -1 : 0;
+    }
+    pthread_mutex_unlock(&g.tx_lock);
+    return rc;
+}
+
 void radio_close(void) {
     const int other = daemons();
-    int *const fds[] = { &g.events[0], &g.events[1], &g.cmd };
+    pthread_mutex_lock(&g.tx_lock);
+    if (g.tx >= 0) close(g.tx);
+    g.tx = -1;
+    pthread_mutex_unlock(&g.tx_lock);
+    if (!other && g.cmd >= 0 && g.ifindex) {        /* the AP goes with g.cmd; the interface a station again */
+        msg_t m;
+        start(&m, g.nl80211, NL80211_CMD_STOP_AP);
+        put32(&m, NL80211_ATTR_IFINDEX, (uint32_t)g.ifindex);
+        ask(g.cmd, &m, NULL, NULL);
+        set_type(NL80211_IFTYPE_STATION);
+    }
+    int *const fds[] = { &g.events, &g.cmd };
     for (size_t i = 0; i < sizeof fds / sizeof *fds; i++) {
         if (*fds[i] >= 0) close(*fds[i]);
         *fds[i] = -1;
