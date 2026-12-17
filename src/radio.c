@@ -138,8 +138,16 @@ static void board_ini(void) {
 static int load(const char *run, char *err, size_t n) {
     char copy[256];
     snprintf(copy, sizeof copy, "%s/" TG_BACKPACK_RADIO_MODULE_COPY, run);
-    if (driver_patch(TG_BACKPACK_RADIO_MODULE, copy, TG_BACKPACK_RADIO_MODULE_SIZE, TG_BACKPACK_RADIO_LOG_LEVEL_OFFSET,
-                     TG_BACKPACK_RADIO_LOG_LEVEL_WAS, TG_BACKPACK_RADIO_LOG_LEVEL_NOW, err, n))
+    /* the log level; and the netdev_info calls of sprdwl_cfg80211_mgmt_tx and sprdwl_report_mgmt_tx_status, which
+     * log every frame sent whatever the level: each call a no-op, its relocation none, so the loader leaves it */
+    static const driver_word_t words[] = {
+        { TG_BACKPACK_RADIO_LOG_LEVEL_OFFSET, TG_BACKPACK_RADIO_LOG_LEVEL_WAS, TG_BACKPACK_RADIO_LOG_LEVEL_NOW },
+        { TG_BACKPACK_RADIO_TX_LOG_CALL, TG_BACKPACK_RADIO_CALL_WAS, TG_BACKPACK_RADIO_CALL_NOW },
+        { TG_BACKPACK_RADIO_TX_STATUS_LOG_CALL, TG_BACKPACK_RADIO_CALL_WAS, TG_BACKPACK_RADIO_CALL_NOW },
+        { TG_BACKPACK_RADIO_TX_LOG_RELOC, TG_BACKPACK_RADIO_RELOC_WAS, TG_BACKPACK_RADIO_RELOC_NOW },
+        { TG_BACKPACK_RADIO_TX_STATUS_LOG_RELOC, TG_BACKPACK_RADIO_RELOC_WAS, TG_BACKPACK_RADIO_RELOC_NOW },
+    };
+    if (driver_patch(TG_BACKPACK_RADIO_MODULE, copy, TG_BACKPACK_RADIO_MODULE_SIZE, words, sizeof words / sizeof *words, err, n))
         return -1;
     int rc = -1;
     board_ini();
