@@ -14,7 +14,7 @@ session.
 
 ## Using it
 
-1. Install the mod with the Analog FPV mod.
+1. Install the mod with the Analog FPV mod (0.5 or 0.6). The channel works with any of them; the recording and the text need an Analog FPV that reads `rec-toggle` and `osd` in its data folder, which the published one does not yet (tinkerglass-org/tinkerglass-mod-analog pull requests 10 and 11).
 2. Give it the radio's ExpressLRS bind phrase, in its settings (web app, or `tg config`).
 3. Turn off the goggles' own Wi-Fi.
 4. **More > tinkerglass > Mods > ELRS Backpack**: on. Home shows whether it is listening.

@@ -21,7 +21,7 @@
     "zv902": "1.0.1600"
   },
   "requires": {
-    "analog": "^0.5.0"
+    "analog": "^0.5.0 || ^0.6.0"
   },
   "default": false,
   "maturity": "alpha",
