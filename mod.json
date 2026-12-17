@@ -3,7 +3,7 @@
   "sdk": "^1.0.0",
   "id": "backpack",
   "name": "ELRS Backpack",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "summary": "Follow the radio's VTx channel and DVR switch, and show its OSD messages, over the goggles' own Wi-Fi.",
   "description": "The goggles follow an ExpressLRS radio: VTX Administrator's Send VTx changes the analog channel, the radio's DVR switch records, and ExpressLRS OSD messages (a race timer's, say) show over the analog picture. The goggles' own Wi-Fi hears the radio's TX backpack, with nothing to plug in: give this mod the radio's bind phrase. While it is on, the goggles' Wi-Fi and the Network mod must be off.",
   "authors": [
