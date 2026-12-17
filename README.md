@@ -16,7 +16,8 @@ session.
 ## Using it
 
 1. Install the mod. For the channel, REC and OSD also the Analog FPV mod (0.5 or 0.6): the channel works with any of them; the recording and the text need an Analog FPV that reads `rec-toggle` and `osd` in its data folder, which the published one does not yet (tinkerglass-org/tinkerglass-mod-analog pull requests 10 and 11).
-2. Give it the radio's ExpressLRS bind phrase, in its settings (web app, or `tg config`).
+2. Give it the radio's ExpressLRS bind phrase in the tinkerglass web app (or with `tg config`): the goggles show
+   text settings but have no keyboard to type one.
 3. Turn off the goggles' own Wi-Fi.
 4. **More > tinkerglass > Mods > ELRS Backpack**: on. Home shows whether it is listening.
 
@@ -27,6 +28,9 @@ session.
 | ExpressLRS OSD messages | The text shows over the analog picture, and in its recordings, until it is cleared or the mod is off |
 
 Channels outside 5470 to 5969 MHz (band L1 to L4) are refused: the goggles' radio does not take them.
+
+**Analog FPV from radio** on the mod's page: `All` (default) lets the radio do all three, `Off` none, `Custom`
+shows a switch for each.
 
 ## Head tracking
 
@@ -41,8 +45,8 @@ radio set up for those works as it is, with DJI digital as with analog.
 Scale, reverse and limit the axes in the radio's mixer. The angles go as ExpressLRS sends them: -180 to 180 degrees
 over the whole channel, pan the negated yaw, all three relative to where the head looked when it was recentered.
 
-On the goggles: **Mods > ELRS Backpack**, the **Head tracking** setting (on by default) and **Recenter head
-tracking**. Home says **Head tracking** while it sends.
+On the goggles: **Mods > ELRS Backpack**, the **Head tracking** setting (on by default) and **Recenter** (straight
+ahead is where you look now). Home says **Head tracking** while it sends.
 
 Nothing is sent unless the radio's HT switch is on. When the goggles' motion sensor is quiet for 200 ms, the mod is
 switched off or the radio is lost, the sending stops: it never repeats an old position. The radio lets go of the
