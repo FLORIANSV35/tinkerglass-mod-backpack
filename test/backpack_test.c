@@ -415,18 +415,26 @@ static void patching(const char *dir) {
     const int fd0 = open(src, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     CHECK(fd0 >= 0 && write(fd0, data, sizeof data) == sizeof data, "a driver");
     if (fd0 >= 0) close(fd0);
-    CHECK(driver_patch(src, dst, sizeof data, 8, 1, TG_BACKPACK_RADIO_LOG_LEVEL_NOW, err, sizeof err) == 0, "changed");
+    memcpy(data + 20, "\x00\x00\x00\x94", 4);                 /* a call, BL */
+    const int fd1 = open(src, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    CHECK(fd1 >= 0 && write(fd1, data, sizeof data) == sizeof data, "a driver with a call");
+    if (fd1 >= 0) close(fd1);
+    const driver_word_t two[] = { { 8, 1, TG_BACKPACK_RADIO_LOG_LEVEL_NOW }, { 20, TG_BACKPACK_RADIO_CALL_WAS, TG_BACKPACK_RADIO_CALL_NOW } };
+    CHECK(driver_patch(src, dst, sizeof data, two, 2, err, sizeof err) == 0, "changed");
     char got[65];
     const int fd = open(dst, O_RDONLY);
     CHECK(fd >= 0 && read(fd, got, sizeof got) == sizeof data, "the copy has its size");
     if (fd >= 0) close(fd);
     CHECK(!memcmp(got + 8, "\xff\xff\xff\xff", 4), "the level is below every message's");
+    CHECK(!memcmp(got + 20, "\x1f\x20\x03\xd5", 4), "the call is a NOP");
     memcpy(got + 8, data + 8, 4);
+    memcpy(got + 20, data + 20, 4);
     CHECK(!memcmp(got, data, sizeof data), "and nothing else is changed");
-    CHECK(driver_patch(src, dst, sizeof data, 8, 2, 0, err, sizeof err) && access(dst, F_OK), "another word: refused");
-    CHECK(driver_patch(src, dst, sizeof data - 1, 8, 1, 0, err, sizeof err), "a longer file: refused");
-    CHECK(driver_patch(src, dst, sizeof data + 1, 8, 1, 0, err, sizeof err), "a shorter file: refused");
-    CHECK(driver_patch(src, dst, sizeof data, sizeof data - 2, 0, 0, err, sizeof err), "an offset past the end: refused");
+    const driver_word_t other[] = { { 8, 1, 0 }, { 20, 2, 0 } }, one[] = { { 8, 1, 0 } }, past[] = { { 8, 1, 0 }, { sizeof data - 2, 0, 0 } };
+    CHECK(driver_patch(src, dst, sizeof data, other, 2, err, sizeof err) && access(dst, F_OK), "another word: refused");
+    CHECK(driver_patch(src, dst, sizeof data - 1, one, 1, err, sizeof err), "a longer file: refused");
+    CHECK(driver_patch(src, dst, sizeof data + 1, one, 1, err, sizeof err), "a shorter file: refused");
+    CHECK(driver_patch(src, dst, sizeof data, past, 2, err, sizeof err), "an offset past the end: refused");
 }
 
 /* What the goggles send: SET_PTR as ExpressLRS's head trackers build it (tools/elrs_backpack.py of g3-elrs-headtracker,
