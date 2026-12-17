@@ -74,8 +74,9 @@ long burst of lines sent back to back may still lose some.
 The Wi-Fi chip receives ESP-NOW frames (vendor action frames) and acknowledges them, but its firmware hands none to
 Linux in any mode. They stay in the chip's receive buffers, so the mod:
 
-1. loads a copy of DJI's Wi-Fi driver with one word changed, its log level (at DJI's it writes three kernel lines per
-   command and the goggles keep the kernel log on flash), gives the interface the bind phrase's UID as its address and holds channel 1
+1. loads a copy of DJI's Wi-Fi driver with its logging turned off: the log level (at DJI's it writes three kernel lines
+   per command and the goggles keep the kernel log on flash), and the two `netdev_info` calls of the send path, which log
+   every frame sent whatever the level, made no-ops (see below); gives the interface the bind phrase's UID as its address and holds channel 1
    as a hidden access point: its beacon has no name, it announces WPA2 and nothing on the goggles runs the handshake,
    so nobody can join it. It is there because Linux sends ESP-NOW (vendor action frames) only from an access point
    whose address is the frame's BSSID; the kernel stops it if the mod dies;
@@ -105,12 +106,14 @@ and leaves the copy loaded.
 
 ## What it changes, and what was tried
 
-The `backpack` mod changes the Wi-Fi driver only in a copy, one data word (its log level), and only when the file has the expected size and word; DJI's file is only read and the copy is removed once loaded. The Wi-Fi chip's memory is only read, through the driver's factory register command: only the receive buffers listed in its contract, never the command that writes. It does not start while a `hostapd` or `wpa_supplicant` runs or the `network` mod's link is coming up or up; when it stops it gives the interface its address back and unloads the copy, unless a `hostapd` or `wpa_supplicant` is using it by then; a reboot restores DJI's driver. It holds a lock while it has the radio, which the `network` mod waits for before it touches it, and marks that file while the driver is its copy: after a crash or a failed unload the `network` mod refuses until the copy is gone or the goggles restart.
+The `backpack` mod changes the Wi-Fi driver only in a copy, five words: its log level (a data word), and the two `netdev_info` calls of `sprdwl_cfg80211_mgmt_tx` and `sprdwl_report_mgmt_tx_status` made no-ops (each call's instruction a `NOP`, and its relocation `R_AARCH64_NONE` so the kernel's loader does not write the call back). The copy is written only when the file has the expected size and every one of the five words its expected value, so another firmware's driver is never changed; the offsets and values are in `contract.json`. DJI's file is only read and the copy is removed once loaded. The Wi-Fi chip's memory is only read, through the driver's factory register command: only the receive buffers listed in its contract, never the command that writes. It does not start while a `hostapd` or `wpa_supplicant` runs or the `network` mod's link is coming up or up; when it stops it gives the interface its address back and unloads the copy, unless a `hostapd` or `wpa_supplicant` is using it by then; a reboot restores DJI's driver. It holds a lock while it has the radio, which the `network` mod waits for before it touches it, and marks that file while the driver is its copy: after a crash or a failed unload the `network` mod refuses until the copy is gone or the goggles restart.
 
-Tried on the author's goggles (firmware 01.00.1600): the channel change, the recording, a race timer's OSD messages,
-the handovers with the Network mod and with DJI's own Wi-Fi (on, then off). Not tried: the Network mod's refusal of a
-radio the Backpack left changed, a power cycle, long bursts of OSD lines and long sessions. Host tests: `test/backpack_test.c`
-and, in the Network mod, `test/network.test.ts`.
+Tried on the authors' goggles (firmware 01.00.1600). With the P2P device (0.1.x): the channel change, the recording, a
+race timer's OSD messages, the handovers with the Network mod and with DJI's own Wi-Fi (on, then off). With the hidden
+access point (0.2.0): head tracking for 11 minutes with the radio's HT switch on, no kernel line per frame sent; the mod
+switched off, then DJI's own Wi-Fi back (network seen and streaming on iOS); the channel change. Not tried: the Network
+mod's refusal of a radio the Backpack left changed, a power cycle, long bursts of OSD lines, and, with the access point,
+the recording and the OSD messages. Host tests: `test/backpack_test.c` and, in the Network mod, `test/network.test.ts`.
 
 ## Build and test
 
