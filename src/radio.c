@@ -204,6 +204,20 @@ static void restore_interface(void) {
 
 static int set_type(uint32_t type);
 
+/* down, as the type may change only then */
+static int interface_down(void) {
+    const int s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (s < 0) return -1;
+    struct ifreq r;
+    memset(&r, 0, sizeof r);
+    snprintf(r.ifr_name, IFNAMSIZ, "%s", g.ifname);
+    int rc = ioctl(s, SIOCGIFFLAGS, &r);
+    r.ifr_flags = (short)(r.ifr_flags & ~IFF_UP);
+    if (!rc) rc = ioctl(s, SIOCSIFFLAGS, &r);
+    close(s);
+    return rc ? -1 : 0;
+}
+
 /* down, the UID as its address, an access point, up */
 static int interface_up(const uint8_t uid[6]) {
     const int s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
@@ -268,12 +282,13 @@ static int open_netlink(void) {
 }
 
 /* Sends and waits for the kernel's verdict, 0 or a negative errno; got sees each reply before it */
-static int ask(int fd, msg_t *m, void (*got)(struct nlmsghdr *, void *), void *arg) {
+/* A request and its answer, waiting at most ms for each reply */
+static int ask_within(int fd, msg_t *m, void (*got)(struct nlmsghdr *, void *), void *arg, int ms) {
     uint32_t buf[8192];
     if (send(fd, m, m->n.nlmsg_len, 0) < 0) return -errno;
     for (;;) {
         struct pollfd p = { fd, POLLIN, 0 };
-        if (poll(&p, 1, 3000) <= 0) return -ETIMEDOUT;
+        if (poll(&p, 1, ms) <= 0) return -ETIMEDOUT;
         int n = (int)recv(fd, buf, sizeof buf, 0);
         if (n < 0) return -errno;
         for (struct nlmsghdr *h = (void *)buf; NLMSG_OK(h, n); h = NLMSG_NEXT(h, n)) {
@@ -283,6 +298,8 @@ static int ask(int fd, msg_t *m, void (*got)(struct nlmsghdr *, void *), void *a
         }
     }
 }
+
+static int ask(int fd, msg_t *m, void (*got)(struct nlmsghdr *, void *), void *arg) { return ask_within(fd, m, got, arg, 3000); }
 
 static void on_family(struct nlmsghdr *h, void *id) {
     EACH_ATTR(a, h)
@@ -443,6 +460,9 @@ int radio_receive(uint8_t *frame, int ms) {
     return n;
 }
 
+/* A frame goes every 20 ms: a chip that stalls must not hold tx_lock, and radio_close with it, for long */
+#define SEND_WAIT_MS 100
+
 int radio_send(const uint8_t *msp, size_t n) {
     static const uint8_t everyone[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
     uint8_t frame[RING_FRAME];
@@ -457,14 +477,15 @@ int radio_send(const uint8_t *msp, size_t n) {
         put32(&m, NL80211_ATTR_WIPHY_FREQ, TG_BACKPACK_RADIO_CHANNEL_MHZ);
         put(&m, NL80211_ATTR_FRAME, frame, (int)len);
         put(&m, NL80211_ATTR_DONT_WAIT_FOR_ACK, NULL, 0);   /* to everyone: nobody acknowledges */
-        rc = ask(g.tx, &m, NULL, NULL) ? -1 : 0;
+        rc = ask_within(g.tx, &m, NULL, NULL, SEND_WAIT_MS) ? -1 : 0;
     }
     pthread_mutex_unlock(&g.tx_lock);
     return rc;
 }
 
-void radio_close(void) {
+int radio_close(void) {
     const int other = daemons();
+    int rc = 0;
     pthread_mutex_lock(&g.tx_lock);
     if (g.tx >= 0) close(g.tx);
     g.tx = -1;
@@ -474,7 +495,8 @@ void radio_close(void) {
         start(&m, g.nl80211, NL80211_CMD_STOP_AP);
         put32(&m, NL80211_ATTR_IFINDEX, (uint32_t)g.ifindex);
         ask(g.cmd, &m, NULL, NULL);
-        set_type(NL80211_IFTYPE_STATION);
+        /* a station again, for DJI's Wi-Fi or the Network mod, even if the copy of the driver stays loaded */
+        if (interface_down() || set_type(NL80211_IFTYPE_STATION)) rc = -1;
     }
     int *const fds[] = { &g.events, &g.cmd };
     for (size_t i = 0; i < sizeof fds / sizeof *fds; i++) {
@@ -490,4 +512,5 @@ void radio_close(void) {
     g.loaded = g.has_mac = 0;
     g.ifname[0] = 0;
     owner_give();
+    return rc;
 }

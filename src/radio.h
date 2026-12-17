@@ -20,6 +20,7 @@ int radio_receive(uint8_t *frame, int ms);
 /* An MSP packet to the radio's backpack, from any thread: 0 sent, -1 not (no radio, or refused) */
 int radio_send(const uint8_t *msp, size_t n);
 
-/* Gives the radio back: unloads the copy, unless another Wi-Fi is using it by now */
-void radio_close(void);
+/* Gives the radio back: unloads the copy, unless another Wi-Fi is using it by now. -1: the interface could not be
+ * made a station again */
+int radio_close(void);
 #endif
