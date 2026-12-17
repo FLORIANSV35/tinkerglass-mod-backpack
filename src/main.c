@@ -101,23 +101,41 @@ static int on(const char *key) {
 /* The analog mod is installed: its data folder exists. Without it the channel, REC and OSD have nobody to ask */
 static int analog(void) { return access(TG_PATH_ANALOG_DIR, F_OK) == 0; }
 
+/* What the radio may do to Analog FPV: all of it, none, or each as its own setting says. Never chosen (settings from
+ * before the choice): Custom when one of the three was turned off, so an update does not turn it back on */
+static int from_radio(const char *key) {
+    char v[16], old[4];
+    setting("analog", "", v, sizeof v);
+    if (!*v) {
+        static const char *const keys[] = { "channel", "record", "osd" };
+        snprintf(v, sizeof v, "All");
+        for (size_t i = 0; i < sizeof keys / sizeof *keys; i++) {
+            setting(keys[i], "", old, sizeof old);
+            if (old[0] == '0') snprintf(v, sizeof v, "Custom");
+        }
+    }
+    return !strcmp(v, "Off") ? 0 : !strcmp(v, "Custom") ? on(key) : 1;
+}
+
 /* Home while the radio is held: head tracking first, else the radio's last word */
 static void listening(const char *said, int ht_switch_now) {
     switch (ht_state()) {
     case HT_SENDING:
-        status("green", "Head tracking", ht_recentered() ? "Recentered: straight ahead is where you look now"
-                                                         : "Sending the head's movement to the radio");
+        status("green", "Head tracking", ht_recentered() ? "Recentered"
+                                                         : "Sending to the radio");
         return;
     case HT_NO_IMU:
-        status("amber", "No head tracking", "The goggles' motion sensor does not answer");
+        status("amber", "No head tracking", "Motion sensor silent");
         return;
     case HT_IDLE:
-        if (!*said && ht_switch_now == 0) { status("green", "Listening", "Head tracking waits for the radio's HT switch"); return; }
+        if (!*said && ht_switch_now == 0) { status("green", "Ready", "Radio HT switch is off"); return; }
         break;
     default:
         break;
     }
-    status("green", "Listening", *said ? said : "Waiting for the radio");
+    if (*said || ht_switch_now >= 0)
+        status("green", "Ready", *said ? said : ht_state() == HT_OFF ? "Head tracking is off" : "The radio is there");
+    else status("green", "Waiting", "Switch the radio on");
 }
 
 static const char *ht_words(ht_state_t s) {
@@ -176,7 +194,7 @@ static void run(void) {
         if (now >= reread) {
             reread = now + 1000;
             ht_on = on("head_tracking");
-            const int want = on("osd");
+            const int want = from_radio("osd");
             if (show_osd && !want) osd_blank(&osd);
             show_osd = want;
             setting("bind_phrase", "", now_phrase, sizeof now_phrase);
@@ -193,11 +211,11 @@ static void run(void) {
                 due = 0;
                 ht_switch(ht_sw = -1);          /* and its head tracking */
             }
-            if (!*phrase) status("amber", "No bind phrase", "Set the radio's ExpressLRS bind phrase in this mod's settings");
+            if (!*phrase) status("amber", "No bind phrase", "Set it in the web app");
         }
         if (due && now >= due) {
             due = 0;
-            if (on("record")) {                 /* not turned off since it was asked */
+            if (from_radio("record")) {                 /* not turned off since it was asked */
                 if (act_record(TG_PATH_ANALOG_DIR, 0, said, sizeof said)) due = now + TG_BACKPACK_RADIO_RETRY_MS;
                 else radio_rec = 0;
                 if (strcmp(said, last)) {
@@ -213,7 +231,7 @@ static void run(void) {
             if (rc == RADIO_BUSY) {
                 if (!waiting) say("the goggles' Wi-Fi is in use");
                 waiting = 1;
-                status("amber", "Wi-Fi in use", "Listens again once the goggles' Wi-Fi or the Network mod is off");
+                status("amber", "Wi-Fi in use", "Goggles' Wi-Fi is on");
             } else if (rc) {
                 say("%s", err);
                 if (++failures >= TG_BACKPACK_RADIO_TRIES) say("given up: switch the mod off and on to try again");
@@ -256,7 +274,7 @@ static void run(void) {
             ht_switch(ht_sw = -1);
             osd_blank(&osd);
             retry = mono_ms() + TG_BACKPACK_RADIO_RETRY_MS;
-            status("amber", "Not listening", n == RADIO_BUSY ? "The goggles' Wi-Fi is in use" : "The Wi-Fi was lost");
+            status("amber", "Not listening", n == RADIO_BUSY ? "Goggles' Wi-Fi is on" : "The Wi-Fi was lost");
             continue;
         }
         const uint8_t *body;
@@ -285,8 +303,8 @@ static void run(void) {
             heard = m;
             heard_at = mono_ms();
             if (repeated) continue;
-            if (m.kind == MSG_CHANNEL && on("channel") && analog()) act_channel(TG_PATH_ANALOG_DIR, &m, said, sizeof said);
-            else if (m.kind == MSG_RECORD && on("record") && analog() && act_record_wanted(&radio_rec, m.record)) {
+            if (m.kind == MSG_CHANNEL && from_radio("channel") && analog()) act_channel(TG_PATH_ANALOG_DIR, &m, said, sizeof said);
+            else if (m.kind == MSG_RECORD && from_radio("record") && analog() && act_record_wanted(&radio_rec, m.record)) {
                 if (!m.record && m.delay_s) {
                     due = mono_ms() + m.delay_s * 1000LL;
                     snprintf(said, sizeof said, "REC stops in %d s", m.delay_s);
