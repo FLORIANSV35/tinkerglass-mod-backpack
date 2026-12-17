@@ -24,15 +24,23 @@
   "platforms": {
     "zv902": "1.0.1600"
   },
-  "requires": {},
+  "requires": {
+    "core.menu": "^1.0.0"
+  },
   "default": false,
   "maturity": "alpha",
   "capabilities": [
     "takes the goggles' Wi-Fi: loads a copy of DJI's driver with its logging turned off (its log level, and the two calls that log every frame sent, made no-ops; only if the file matches what is expected), holds channel 1 as a hidden access point nobody can join, and reads the received frames from the Wi-Fi chip's memory with the driver's factory command; nothing on the goggles' system is changed",
     "sends the head's movement (from the goggles' motion sensor, through core.hub) to the radio's backpack 50 times a second, only while the radio's HT switch is on",
-    "with the Analog FPV mod: tunes its channel and starts or stops its recording when the radio says so, and draws the radio's OSD messages over the analog picture"
+    "with the Analog FPV mod: tunes its channel and starts or stops its recording when the radio says so, and draws the radio's OSD messages over the analog picture",
+    "with Start at power-on (off by default): a small library in the goggles' UI asks the menu to start the mod a few seconds after the UI is up"
   ],
   "build": {
+    "preload": {
+      "src": [
+        "preload/autostart.c"
+      ]
+    },
     "bins": {
       "backpack": {
         "src": [
@@ -66,9 +74,25 @@
       "priority": 211,
       "kind": "action",
       "page_label": "Recenter"
+    },
+    {
+      "label": "Start ELRS Backpack at power-on",
+      "run": "backpack",
+      "args": [
+        "autostart"
+      ],
+      "priority": 212,
+      "kind": "hidden"
     }
   ],
   "config": {
+    "start_at_power_on": {
+      "type": "bool",
+      "label": "Start at power-on",
+      "default": false,
+      "live": true,
+      "help": "Switches ELRS Backpack on by itself each time the mods start. tinkerglass itself must start at power-on too. It takes the goggles' Wi-Fi. Switched off by hand, it stays off until the next power-on."
+    },
     "head_tracking": {
       "type": "bool",
       "label": "Head tracking",

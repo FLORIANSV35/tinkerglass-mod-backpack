@@ -32,6 +32,13 @@ Channels outside 5470 to 5969 MHz (band L1 to L4) are refused: the goggles' radi
 **Analog FPV from radio** on the mod's page: `All` (default) lets the radio do all three, `Off` none, `Custom`
 shows a switch for each.
 
+## Start at power-on
+
+**Start at power-on** on the mod's page (off by default) switches the mod on by itself, a few seconds after the
+goggles' UI is up, each time the mods start. tinkerglass has to start at power-on too (the web app's **Start
+automatically at power-on**, or `tg boot on`). Switched off by hand, the mod stays off until the next power-on.
+A library in the UI (`preload/autostart.c`) only leaves core.menu a launch request; the program decides.
+
 ## Head tracking
 
 The goggles send the head's movement to the radio as ExpressLRS's own head trackers do (HDZero and the like), so a
