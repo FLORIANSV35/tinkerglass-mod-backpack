@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-/* backpack toggle|up|down|recenter. Up, it stays: its pid is in the state file (the menu's switch follows it), and it
+/* backpack toggle|up|down|autostart|recenter. Up, it stays: its pid is in the state file (the menu's switch follows it), and it
  * listens to the radio's backpack over the goggles' Wi-Fi until it is stopped or the session ends, sending it the
  * head's movement while the radio's HT switch is on (ht.c). recenter: straight ahead is where the head looks now. */
 #include <errno.h>
@@ -322,6 +322,46 @@ static int up(void) {
     _exit(0);
 }
 
+/* Switched off by hand: not started again by itself before the next power-on (autostart). run/ is on flash and
+ * outlives a power cycle, so the mark holds the boot's id. A UI reload's SIGTERM leaves no mark. */
+static int boot_id(char *out, size_t n) {
+    const int fd = open(TG_BACKPACK_RADIO_BOOT_ID, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    const ssize_t k = read(fd, out, n - 1);
+    close(fd);
+    out[k > 0 ? k : 0] = 0;
+    out[strcspn(out, "\n")] = 0;
+    return *out ? 0 : -1;
+}
+
+static void off_path(char *out, size_t n) { snprintf(out, n, "%s/switched-off", g_run); }
+
+static void off_mark(int off) {
+    char path[224], id[64];
+    off_path(path, sizeof path);
+    if (!off) { unlink(path); return; }
+    if (boot_id(id, sizeof id)) return;
+    mkdir(g_run, 0755);
+    if (tg_status_store(path, id)) fprintf(stderr, "backpack: cannot write %s\n", path);
+}
+
+static int off_marked(void) {
+    char path[224], id[64], was[64] = "";
+    off_path(path, sizeof path);
+    const int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    const ssize_t k = read(fd, was, sizeof was - 1);
+    close(fd);
+    was[k > 0 ? k : 0] = 0;
+    return boot_id(id, sizeof id) == 0 && !strcmp(id, was);
+}
+
+static int autostart(void) {
+    char v[8];
+    setting("start_at_power_on", "0", v, sizeof v);      /* config_on's default is on; this one's is off */
+    return strcmp(v, "1") || off_marked() ? 0 : up();
+}
+
 static int down(void) {
     const pid_t pid = running();
     if (!pid) return 0;
@@ -343,12 +383,17 @@ int main(int argc, char **argv) {
     paths();
     if (!strcmp(cmd, "up")) return up();
     if (!strcmp(cmd, "down")) return down();
-    if (!strcmp(cmd, "toggle")) return running() ? down() : up();
+    if (!strcmp(cmd, "toggle")) {
+        const int off = running() != 0;
+        off_mark(off);
+        return off ? down() : up();
+    }
+    if (!strcmp(cmd, "autostart")) return autostart();
     if (!strcmp(cmd, "recenter")) {
         const pid_t pid = running();
         if (!pid) { fprintf(stderr, "backpack: not running\n"); return 1; }
         return kill(pid, SIGUSR1) ? 1 : 0;
     }
-    fprintf(stderr, "usage: backpack up|down|toggle|recenter\n");
+    fprintf(stderr, "usage: backpack up|down|toggle|autostart|recenter\n");
     return 2;
 }
