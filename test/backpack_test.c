@@ -473,15 +473,17 @@ static void head_tracking(void) {
     const size_t n = msg_command(p, MSP_ELRS_REQU_VTX_PKT, &zero, 1);
     CHECK(n == 10 && feed(&s, p, n, &m) == 1 && m.function == MSP_ELRS_REQU_VTX_PKT, "the ask for the cached state");
 
-    /* in a frame from the UID, to everyone, read back by the receiving side */
-    static const uint8_t everyone[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+    /* in a frame from the UID to the UID, read back by the receiving side */
     uint8_t f[RING_FRAME];
-    const size_t len = espnow_frame(f, sizeof f, everyone, UID_TEST, v[1].want, 15);
+    const size_t len = espnow_frame(f, sizeof f, UID_TEST, UID_TEST, v[1].want, 15);
     const uint8_t *body;
     size_t size;
     CHECK(len == 32 + 7 + 15 && espnow_body(f, len, UID_TEST, &body, &size) && size == 15 && !memcmp(body, v[1].want, 15), "an ESP-NOW frame");
+    CHECK(!memcmp(f + 4, UID_TEST, 6), "to the UID: an ESP8285 backpack hears only its peer");
     CHECK(!memcmp(f + 16, UID_TEST, 6), "the BSSID is the UID: cfg80211 lets it out of our AP");
-    CHECK(espnow_frame(f, 40, everyone, UID_TEST, v[1].want, 15) == 0, "too small a buffer: nothing");
+    static const uint8_t everyone[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+    CHECK(espnow_frame(f, sizeof f, everyone, UID_TEST, v[1].want, 15) && !espnow_body(f, len, UID_TEST, &body, &size), "to everyone: not taken");
+    CHECK(espnow_frame(f, 40, UID_TEST, UID_TEST, v[1].want, 15) == 0, "too small a buffer: nothing");
 }
 
 /* Settings from before the Analog FPV choice: tinkerglass writes only the keys a save names, so "analog" is absent */
