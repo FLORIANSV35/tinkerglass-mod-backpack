@@ -472,9 +472,10 @@ int radio_receive(uint8_t *frame, int ms) {
 #define SEND_WAIT_MS 100
 
 int radio_send(const uint8_t *msp, size_t n) {
-    static const uint8_t everyone[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+    /* to the UID, as every backpack sends: an ESP8285 backpack (Backpack's src/Tx_main.cpp, PLATFORM_ESP8266) has
+     * only the UID as its ESP-NOW peer and never hears a frame to everyone */
     uint8_t frame[RING_FRAME];
-    const size_t len = espnow_frame(frame, sizeof frame, everyone, g.uid, msp, n);
+    const size_t len = espnow_frame(frame, sizeof frame, g.uid, g.uid, msp, n);
     if (!len) return -1;
     msg_t m;
     int rc = -1;
@@ -484,7 +485,7 @@ int radio_send(const uint8_t *msp, size_t n) {
         put32(&m, NL80211_ATTR_IFINDEX, (uint32_t)g.ifindex);
         put32(&m, NL80211_ATTR_WIPHY_FREQ, TG_BACKPACK_RADIO_CHANNEL_MHZ);
         put(&m, NL80211_ATTR_FRAME, frame, (int)len);
-        put(&m, NL80211_ATTR_DONT_WAIT_FOR_ACK, NULL, 0);   /* to everyone: nobody acknowledges */
+        put(&m, NL80211_ATTR_DONT_WAIT_FOR_ACK, NULL, 0);   /* the next one follows in 20 ms */
         rc = ask_within(g.tx, &m, NULL, NULL, SEND_WAIT_MS) ? -1 : 0;
     }
     pthread_mutex_unlock(&g.tx_lock);

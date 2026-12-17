@@ -80,10 +80,10 @@ Linux in any mode. They stay in the chip's receive buffers, so the mod:
    as a hidden access point: its beacon has no name, it announces WPA2 and nothing on the goggles runs the handshake,
    so nobody can join it. It is there because Linux sends ESP-NOW (vendor action frames) only from an access point
    whose address is the frame's BSSID; the kernel stops it if the mod dies;
-2. sends to the radio's backpack from the UID, to everyone: the backpack checks only the sender, and a frame to the
-   UID would be addressed to the goggles themselves;
+2. sends to the radio's backpack from the UID to the UID, as other backpacks do: an ESP8285 backpack (the one built
+   into a Radiomaster Boxer, say) has only the UID as its ESP-NOW peer and does not hear a frame to everyone;
 3. reads the receive buffers about 30 times a second with the driver's factory command that reads a register, which
-   takes any address, and keeps the new ESP-NOW frames from that UID.
+   takes any address, and keeps the new ESP-NOW frames from that UID to that UID.
 
 The buffers' places are those of firmware 01.00.1600 (`contract.json`); the mod does not start on a driver of another
 size or with another log level word. While it listens the Wi-Fi driver logs nothing, its errors included. Only those places are read: a read past the chip's memory crashes its firmware until the driver is loaded

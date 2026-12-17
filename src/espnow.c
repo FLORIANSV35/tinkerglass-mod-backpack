@@ -70,6 +70,7 @@ int espnow_body(const uint8_t *f, size_t n, const uint8_t uid[6], const uint8_t 
     static const uint8_t oui[] = { 0x18, 0xfe, 0x34 };
     if (n < VENDOR + 7 || f[0] != 0xd0 || f[HEADER] != 0x7f || memcmp(f + HEADER + 1, oui, 3)) return 0;
     if (memcmp(f + 10, uid, 6)) return 0;                                   /* the sender */
+    if (memcmp(f + 4, uid, 6)) return 0;                                    /* to the UID, as the radio sends: not to everyone */
     const uint8_t *e = f + VENDOR;          /* element: dd, length, OUI, type 4, version, payload */
     if (e[0] != 0xdd || e[1] < 5 || (size_t)e[1] + 2 > n - VENDOR || memcmp(e + 2, oui, 3) || e[5] != 4) return 0;
     *body = e + 7;
