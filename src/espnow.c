@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
 
 #include "espnow.h"
 
@@ -85,6 +87,8 @@ size_t espnow_frame(uint8_t *f, size_t cap, const uint8_t da[6], const uint8_t s
     memcpy(f + 16, sa, 6);
     f[HEADER] = 0x7f;                       /* vendor specific, Espressif */
     memcpy(f + HEADER + 1, oui, 3);
+    static int seeded;
+    if (!seeded) { srand((unsigned)time(NULL) ^ (unsigned)getpid()); seeded = 1; }
     for (int i = 0; i < 4; i++) f[HEADER + 4 + i] = (uint8_t)rand();
     uint8_t *e = f + VENDOR;
     e[0] = 0xdd;

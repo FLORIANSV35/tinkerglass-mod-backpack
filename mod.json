@@ -3,7 +3,7 @@
   "sdk": "^1.0.0",
   "id": "backpack",
   "name": "ELRS Backpack",
-  "version": "0.3.0",
+  "version": "0.2.0",
   "summary": "Head tracking to the radio, and the radio's VTx channel, DVR switch and OSD messages, over the goggles' own Wi-Fi.",
   "description": "The goggles and an ExpressLRS radio talk over the goggles' own Wi-Fi, with nothing to plug in: set the radio's bind phrase once in the tinkerglass web app. Head tracking: while the radio's HT switch is on (ExpressLRS Lua > Backpack > HT Enable), the goggles send the head's movement to the radio, which hands it to EdgeTX's trainer inputs or to AUX channels, as ExpressLRS's own head trackers do; turning the switch on recenters. With the Analog FPV mod also: VTX Administrator's Send VTx changes the analog channel, the radio's DVR switch records, and ExpressLRS OSD messages (a race timer's, say) show over the analog picture. While it is on, the goggles' Wi-Fi and the Network mod must be off.",
   "authors": [

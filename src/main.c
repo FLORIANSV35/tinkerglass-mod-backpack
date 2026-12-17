@@ -16,6 +16,7 @@
 #include <unistd.h>
 
 #include "act.h"
+#include "config.h"
 #include "espnow.h"
 #include "ht.h"
 #include "msg.h"
@@ -70,52 +71,17 @@ static void status(const char *tone, const char *value, const char *detail) {
     if (tg_status_store(g_status, text) == 0) snprintf(last, sizeof last, "%s", text);
 }
 
-/* The mod's setting, the first line of a key; def when it is not set */
-static void setting(const char *key, const char *def, char *out, size_t n) {
-    char text[4096] = { 0 };
-    const int fd = open(g_config, O_RDONLY | O_CLOEXEC);
-    if (fd >= 0) {
-        const ssize_t k = read(fd, text, sizeof text - 1);
-        text[k > 0 ? k : 0] = 0;
-        close(fd);
-    }
-    snprintf(out, n, "%s", def);
-    const size_t kl = strlen(key);
-    for (const char *l = text; *l; ) {
-        const size_t len = strcspn(l, "\r\n");
-        if (len > kl && !strncmp(l, key, kl) && l[kl] == '=') {
-            snprintf(out, n, "%.*s", (int)(len - kl - 1), l + kl + 1);
-            return;
-        }
-        l += len;
-        l += strspn(l, "\r\n");
-    }
-}
-
-static int on(const char *key) {
-    char v[8];
-    setting(key, "1", v, sizeof v);
-    return v[0] == '1';
-}
+static void setting(const char *key, const char *def, char *out, size_t n) { config_get(g_config, key, def, out, n); }
+static int on(const char *key) { return config_on(g_config, key); }
 
 /* The analog mod is installed: its data folder exists. Without it the channel, REC and OSD have nobody to ask */
 static int analog(void) { return access(TG_PATH_ANALOG_DIR, F_OK) == 0; }
 
-/* What the radio may do to Analog FPV: all of it, none, or each as its own setting says. Never chosen (settings from
- * before the choice): Custom when one of the three was turned off, so an update does not turn it back on */
-static int from_radio(const char *key) {
-    char v[16], old[4];
-    setting("analog", "", v, sizeof v);
-    if (!*v) {
-        static const char *const keys[] = { "channel", "record", "osd" };
-        snprintf(v, sizeof v, "All");
-        for (size_t i = 0; i < sizeof keys / sizeof *keys; i++) {
-            setting(keys[i], "", old, sizeof old);
-            if (old[0] == '0') snprintf(v, sizeof v, "Custom");
-        }
-    }
-    return !strcmp(v, "Off") ? 0 : !strcmp(v, "Custom") ? on(key) : 1;
+static void close_radio(void) {
+    if (radio_close()) say("could not make the Wi-Fi interface a station again");
 }
+
+static int from_radio(const char *key) { return config_from_radio(g_config, key); }
 
 /* Home while the radio is held: head tracking first, else the radio's last word */
 static void listening(const char *said, int ht_switch_now) {
@@ -200,7 +166,7 @@ static void run(void) {
             setting("bind_phrase", "", now_phrase, sizeof now_phrase);
             if (strcmp(now_phrase, phrase)) {
                 snprintf(phrase, sizeof phrase, "%s", now_phrase);
-                if (open_) radio_close();
+                if (open_) close_radio();
                 open_ = 0;
                 osd_blank(&osd);                /* another radio's text */
                 failures = 0;
@@ -210,6 +176,7 @@ static void run(void) {
                 radio_rec = 0;                  /* and another radio's recording */
                 due = 0;
                 ht_switch(ht_sw = -1);          /* and its head tracking */
+                asks = answered = 0;            /* and asks the new radio for its state */
             }
             if (!*phrase) status("amber", "No bind phrase", "Set it in the web app");
         }
@@ -269,7 +236,7 @@ static void run(void) {
         if (n < 0) {
             say(n == RADIO_BUSY ? "another Wi-Fi started: stopped listening" : "the Wi-Fi was lost");
             ht_set(ht_on, 0);
-            radio_close();
+            close_radio();
             open_ = 0;
             ht_switch(ht_sw = -1);
             osd_blank(&osd);
@@ -327,7 +294,7 @@ static void run(void) {
         }
     }
     ht_stop();                          /* before the radio goes: it sends on it */
-    if (open_) radio_close();
+    if (open_) close_radio();
     osd_close(&osd);
     say("down");
 }

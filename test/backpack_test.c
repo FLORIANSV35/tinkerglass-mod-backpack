@@ -3,6 +3,7 @@
 
 #define _GNU_SOURCE
 #include "../src/act.c"
+#include "../src/config.c"
 #include "../src/driver.c"
 #include "../src/espnow.c"
 #include "../src/msg.c"
@@ -475,6 +476,39 @@ static void head_tracking(void) {
     CHECK(espnow_frame(f, 40, everyone, UID_TEST, v[1].want, 15) == 0, "too small a buffer: nothing");
 }
 
+/* Settings from before the Analog FPV choice: tinkerglass writes only the keys a save names, so "analog" is absent */
+static void settings(const char *dir) {
+    char path[512];
+    snprintf(path, sizeof path, "%s/backpack.conf", dir);
+    static const struct { const char *text, *key; int want; } cases[] = {
+        { "", "record", 1 },                                            /* nothing set: All */
+        { "bind_phrase=x\nrecord=0\nchannel=1\nosd=1\n", "record", 0 }, /* REC was off: it stays off */
+        { "bind_phrase=x\nrecord=0\nchannel=1\nosd=1\n", "channel", 1 },
+        { "osd=0\n", "osd", 0 },
+        { "osd=0\n", "record", 1 },
+        { "record=1\nchannel=1\nosd=1\n", "record", 1 },
+        { "analog=Off\nrecord=1\n", "record", 0 },
+        { "analog=All\nrecord=0\n", "record", 1 },                     /* chosen: the old switch no longer counts */
+        { "analog=Custom\nrecord=0\nchannel=1\n", "record", 0 },
+        { "analog=Custom\nrecord=0\nchannel=1\n", "channel", 1 },
+        { "analog=Custom\n", "osd", 1 },
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
+        FILE *f = fopen(path, "w");
+        CHECK(f != NULL, "settings file");
+        if (!f) return;
+        fputs(cases[i].text, f);
+        fclose(f);
+        char what[96];
+        snprintf(what, sizeof what, "settings case %zu", i);
+        CHECK(config_from_radio(path, cases[i].key) == cases[i].want, what);
+    }
+    char v[16];
+    config_get(path, "bind_phrase", "none", v, sizeof v);
+    CHECK(!strcmp(v, "none"), "an absent key gives the default");
+    unlink(path);
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) return 2;
     parsing();
@@ -486,5 +520,6 @@ int main(int argc, char **argv) {
     patching(argv[1]);
     ringing();
     head_tracking();
+    settings(argv[1]);
     return failed;
 }
