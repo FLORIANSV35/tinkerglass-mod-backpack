@@ -47,7 +47,7 @@
     "tries": 3
   },
   "backpack_ht": {
-    "$comment": "Head tracking (src/ht.c): MSP SET_PTR to the radio every period_ms while its HT switch is on, from core.hub's IMU, as ExpressLRS's own head trackers send it (Backpack's src/module_base.cpp): -180 to 180 degrees over min_value to max_value (CRSF units), pan the negated yaw. Nothing is sent once the IMU has been silent for stale_ms; the radio lets go of its channels a second later. Home says Recentered for recentered_ms. hub_retry_ms before opening the hub again.",
+    "$comment": "Head tracking (src/ht.c): MSP SET_PTR to the radio every period_ms while its HT switch is on, from core.hub's IMU, as ExpressLRS's own head trackers send it (Backpack's src/module_base.cpp): -180 to 180 degrees over min_value to max_value (CRSF units), in ExpressLRS's axes: pan higher to the right, tilt higher looking down (src/ptr.c). Nothing is sent once the IMU has been silent for stale_ms; the radio lets go of its channels a second later. Home says Recentered for recentered_ms. hub_retry_ms before opening the hub again.",
     "period_ms": 20,
     "stale_ms": 200,
     "min_value": 191,
