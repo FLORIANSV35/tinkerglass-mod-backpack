@@ -1,24 +1,34 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+#include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <poll.h>
 #include <sys/file.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #include "owner.h"
 #include "tg_backpack_contract.h"
-#include "tg_contract.h"
-#include "tg_status.h"
 
 static int g_lock = -1;
 
-int owner_take(const char *run) {
+int owner_flock(int fd, int ms) {
+    for (int waited = 0; flock(fd, LOCK_EX | LOCK_NB); waited += 20) {
+        if ((errno != EWOULDBLOCK && errno != EINTR) || waited >= ms) return -1;
+        usleep(20000);
+    }
+    return 0;
+}
+
+int owner_take(const char *run, int ms) {
     char p[256];
     snprintf(p, sizeof p, "%s/" TG_BACKPACK_RADIO_LOCK_FILE, run);
     if (g_lock < 0) g_lock = open(p, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
-    if (g_lock >= 0 && flock(g_lock, LOCK_EX | LOCK_NB) == 0) return 0;
+    if (g_lock >= 0 && owner_flock(g_lock, ms) == 0) return 0;
     owner_give();
     return -1;
 }
@@ -99,22 +109,43 @@ void owner_record_drop(const char *run) {
     unlink(p);
 }
 
+owner_left_t owner_left(int free_now, int network_coming, int own_address) {
+    if (free_now) return LEFT_ALL;
+    return network_coming && !own_address ? LEFT_INTERFACE : LEFT_WAIT;
+}
+
 void owner_give(void) {
     if (g_lock >= 0) close(g_lock);
     g_lock = -1;
 }
 
-/* Its state file names its holder's pid and start time, as tg_status does */
-int owner_network(const char *run) {
-    char p[256], text[1024];
-    snprintf(p, sizeof p, "%s/../" TG_NETWORK_MOD "/" TG_BACKPACK_RADIO_NETWORK_STATE_FILE, run);
-    const int fd = open(p, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return errno != ENOENT;     /* a state that cannot be read: not ours to take */
-    const ssize_t n = read(fd, text, sizeof text - 1);
-    close(fd);
-    if (n < 0) return 1;
-    text[n] = 0;
-    tg_status s;
-    tg_status_parse(text, &s);
-    return s.pid > 1 && tg_status_writer_alive(&s);
+#ifndef __NR_pidfd_open
+#define __NR_pidfd_open 434             /* the same on every architecture; Linux 5.3, the goggles run 5.4 */
+#endif
+
+int owner_watch(pid_t pid) { return (int)syscall(__NR_pidfd_open, pid, 0); }     /* close-on-exec by itself */
+
+int owner_ended(int pidfd, int ms) {
+    struct pollfd p = { pidfd, POLLIN, 0 };
+    return poll(&p, 1, ms) > 0;
+}
+
+int owner_process(const char *const *names) {
+    DIR *d = opendir("/proc");
+    if (!d) return 0;
+    int found = 0;
+    for (struct dirent *e; !found && (e = readdir(d)); ) {
+        if (!isdigit((unsigned char)e->d_name[0])) continue;
+        char path[280], name[32] = { 0 };
+        snprintf(path, sizeof path, "/proc/%s/comm", e->d_name);
+        const int fd = open(path, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) continue;
+        const ssize_t k = read(fd, name, sizeof name - 1);
+        close(fd);
+        name[k > 0 ? k : 0] = 0;
+        name[strcspn(name, "\n")] = 0;
+        for (const char *const *n = names; !found && *n; n++) found = !strcmp(name, *n);
+    }
+    closedir(d);
+    return found;
 }

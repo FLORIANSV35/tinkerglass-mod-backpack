@@ -7,15 +7,23 @@
  * (MSP_ELRS_REQU_VTX_PKT) as soon as it holds one, which it does once its HT switch has been sent: an answer
  * within the wait says the way of that ask works. Asks alternate between the two ways, a few at first and again
  * when the HT switch goes on, until one is answered; then, every recheck, one ask to the UID moves back to the
- * standard way when it works. */
+ * standard way when it works.
+ *
+ * Against ExpressLRS Backpack 1.5.9 (437a4f4): the ask is the one its receivers send (RequestVTXPacket in
+ * Vrx_main.cpp), and the answer, the radio's last VTx and HT packets, is what its TX backpack gives to it
+ * (SendCachedMSP in Tx_main.cpp). Going on asking every refresh_ms once answered is not: a receiver asks once a
+ * second in its first five seconds, until it hears anything. It is done because the TX sends a change of the HT
+ * switch once, without a repeat, so a lost frame would leave head tracking on, or off, until the next change. */
 typedef struct {
     int broadcast;      /* the way SET_PTR goes */
     int confirmed;      /* the radio answered an ask sent that way */
     int probing;        /* an ask is out, sent to everyone if probe_bc */
     int probe_bc;
     int probes;         /* unanswered asks in a row */
+    int misses;         /* unanswered asks the confirmed way, in a row */
     long long next;     /* the next ask */
     long long until;    /* the end of the wait for the one out */
+    long long recheck;  /* the next ask to the UID while frames go to everyone */
 } addr_t;
 
 /* Starts unconfirmed in the remembered way (broadcast: 1, to the UID: 0), an ask due now */
@@ -29,6 +37,8 @@ int addr_heard(addr_t *a, long long now);
 
 /* The radio's HT switch went on, so it holds a state to answer with: ask now if not confirmed */
 void addr_kick(addr_t *a, long long now);
+/* An ask is out and its answer may come now: what arrives may be the radio's cached state, not news */
+int addr_answering(const addr_t *a, long long now);
 
 /* The way remembered for this UID: 1 broadcast, 0 to the UID, -1 none */
 int addr_load(const char *path, const uint8_t uid[6]);
