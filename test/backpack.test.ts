@@ -14,15 +14,20 @@ const DIR = resolve(dirname(fileURLToPath(import.meta.url)));
 const BIN = tmpDir("tg-backpack-");
 
 before(() => {
-  ccSanitized(join(BIN, "backpack_test"), join(DIR, "backpack_test.c"), [
-    "-O1", "-Wall", "-Wextra", "-std=gnu11", "-I", join(DIR, "../gen"), "-I", join(DIR, "../../../device/sdk"),
-  ]);
+  for (const name of ["backpack_test", "radio_test", "run_test"])
+    ccSanitized(join(BIN, name), join(DIR, `${name}.c`), [
+      "-O1", "-Wall", "-Wextra", "-std=gnu11", "-pthread", "-I", join(DIR, "../gen"), "-I", join(DIR, "../../../device/sdk"),
+    ]);
 });
 after(() => rmSync(BIN, { recursive: true, force: true }));
 
-test("the radio's frames and messages, the chip's buffers, and what they ask of analog", () => {
-  const data = join(BIN, "analog");
+function passes(name: string): void {
+  const data = join(BIN, `${name}.d`);
   mkdirSync(data);
-  const r = spawnSync(join(BIN, "backpack_test"), [data], { encoding: "utf8" });
-  assert.equal(r.status, 0, `the C test failed:\n${r.stdout ?? ""}${r.stderr ?? ""}`);
-});
+  const r = spawnSync(join(BIN, name), [data], { encoding: "utf8", timeout: 60_000 });
+  assert.equal(r.status, 0, `the C test failed (${r.signal ?? r.status}):\n${r.stdout ?? ""}${r.stderr ?? ""}`);
+}
+
+test("the radio's frames and messages, the chip's buffers, and what they ask of analog", () => passes("backpack_test"));
+test("the Wi-Fi changes hands, also when the mod is killed at any step", () => passes("radio_test"));
+test("the run does what the radio says, and its keeper what the run could not", () => passes("run_test"));

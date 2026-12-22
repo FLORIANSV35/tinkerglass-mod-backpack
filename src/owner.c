@@ -28,12 +28,13 @@ int owner_take(const char *run, int ms) {
     char p[256];
     snprintf(p, sizeof p, "%s/" TG_BACKPACK_RADIO_LOCK_FILE, run);
     if (g_lock < 0) g_lock = open(p, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
-    if (g_lock >= 0 && owner_flock(g_lock, ms) == 0) return 0;
+    if (g_lock < 0) return -1;
+    if (owner_flock(g_lock, ms) == 0) return 0;
     owner_give();
-    return -1;
+    return OWNER_HELD;
 }
 
-static size_t boot_id(char *out, size_t n) {
+size_t owner_boot_id(char *out, size_t n) {
     const int fd = open(TG_BACKPACK_RADIO_BOOT_ID, O_RDONLY | O_CLOEXEC);
     const ssize_t k = fd < 0 ? -1 : read(fd, out, n - 1);
     if (fd >= 0) close(fd);
@@ -45,7 +46,7 @@ int owner_mark(int changed) {
     char id[64];
     if (g_lock < 0 || ftruncate(g_lock, 0)) return -1;
     if (!changed) return 0;
-    const size_t n = boot_id(id, sizeof id);
+    const size_t n = owner_boot_id(id, sizeof id);
     return n && pwrite(g_lock, id, n, 0) == (ssize_t)n ? 0 : -1;
 }
 
@@ -54,14 +55,14 @@ int owner_marked(void) {
     if (g_lock < 0) return 0;
     const ssize_t k = pread(g_lock, text, sizeof text - 1, 0);
     text[k > 0 ? k : 0] = 0;
-    return boot_id(id, sizeof id) && !strcmp(text, id);
+    return owner_boot_id(id, sizeof id) && !strcmp(text, id);
 }
 
 static void record_path(const char *run, char *p, size_t n) { snprintf(p, n, "%s/" TG_BACKPACK_RADIO_RESTORE_FILE, run); }
 
 int owner_record_save(const char *run, const owner_record_t *r) {
     char p[256], tmp[264], id[64], text[160];
-    if (!boot_id(id, sizeof id)) return -1;
+    if (!owner_boot_id(id, sizeof id)) return -1;
     id[strcspn(id, "\n")] = 0;
     int n = snprintf(text, sizeof text, "boot=%s\nstock=%d\n", id, r->stock ? 1 : 0);
     if (r->has_mac)
@@ -88,7 +89,7 @@ int owner_record_load(const char *run, owner_record_t *r) {
     const ssize_t k = read(fd, text, sizeof text - 1);
     close(fd);
     text[k > 0 ? k : 0] = 0;
-    boot_id(id, sizeof id);
+    owner_boot_id(id, sizeof id);
     const char *b = strstr(text, "boot="), *s = strstr(text, "stock="), *m = strstr(text, "mac=");
     const size_t idn = strcspn(id, "\n");
     if (!b || !*id || strncmp(b + 5, id, idn) || b[5 + idn] != '\n') return -1;     /* another boot's */

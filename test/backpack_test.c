@@ -292,7 +292,8 @@ static void sharing(const char *dir) {
     CHECK(other >= 0 && flock(other, LOCK_SH | LOCK_NB), "held: the network mod waits");
     owner_give();
     CHECK(flock(other, LOCK_SH | LOCK_NB) == 0, "given back");
-    CHECK(owner_take(run, 0) == -1, "not while another holds it");
+    CHECK(owner_take(run, 0) == OWNER_HELD, "not while another holds it");
+    CHECK(owner_take("/nowhere", 0) == -1, "nowhere to take it");
     close(other);
     CHECK(owner_take(run, 0) == 0, "then again");
     CHECK(!*file(run, TG_BACKPACK_RADIO_LOCK_FILE), "nothing changed yet");
@@ -329,7 +330,7 @@ static void sharing(const char *dir) {
     /* the lock waits for a holder that lets go, and only so long */
     path_of(p, sizeof p, run, TG_BACKPACK_RADIO_LOCK_FILE);
     const int holder = open(p, O_RDWR);
-    CHECK(flock(holder, LOCK_EX) == 0 && owner_take(run, 60) == -1, "still held after the wait");
+    CHECK(flock(holder, LOCK_EX) == 0 && owner_take(run, 60) == OWNER_HELD, "still held after the wait");
     const pid_t child = fork();
     if (!child) { usleep(100000); _exit(0); }       /* its copy of the descriptor is the last one */
     close(holder);
