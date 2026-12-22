@@ -16,6 +16,7 @@
 #include <unistd.h>
 
 #include "act.h"
+#include "addr.h"
 #include "config.h"
 #include "espnow.h"
 #include "ht.h"
@@ -76,6 +77,17 @@ static int on(const char *key) { return config_on(g_config, key); }
 
 /* The analog mod is installed: its data folder exists. Without it the channel, REC and OSD have nobody to ask */
 static int analog(void) { return access(TG_PATH_ANALOG_DIR, F_OK) == 0; }
+
+/* Where the way to the radio is kept: the mod's data directory */
+static void addr_where(char *out, size_t n) {
+    const char *data = getenv("TG_DATA_DIR");
+    snprintf(out, n, "%s/" TG_BACKPACK_ADDR_FILE, data && *data ? data : TG_PATH_DATA "/backpack");
+}
+
+static void start_addr(addr_t *a, const char *file, const uint8_t uid[6], long long now) {
+    addr_start(a, addr_load(file, uid) == 1, now);
+    radio_address(a->broadcast);
+}
 
 static void close_radio(void) {
     if (!radio_close()) return;
@@ -151,8 +163,10 @@ static void run(void) {
     msg_t_ heard = { .kind = MSG_NONE };
     long long heard_at = 0;
     long long due = 0, retry = 0, reread = 0, burst = 0;      /* due: a delayed stop of the recording */
-    int ht_on = 0, ht_sw = -1, asks = 0, answered = 0;         /* asks: for the radio's cached state, until it answers */
-    long long ask_at = 0;
+    int ht_on = 0, ht_sw = -1;
+    static addr_t addr;
+    char addr_file[240];
+    addr_where(addr_file, sizeof addr_file);
     ht_state_t ht_was = HT_OFF;
     say("up");
     if (ht_start()) say("head tracking cannot start its thread");
@@ -178,7 +192,7 @@ static void run(void) {
                 radio_rec = 0;                  /* and another radio's recording */
                 due = 0;
                 ht_switch(ht_sw = -1);          /* and its head tracking */
-                asks = answered = 0;            /* and asks the new radio for its state */
+                start_addr(&addr, addr_file, uid, now);     /* and finds the new radio's way */
             }
             if (!*phrase) status("amber", "No bind phrase", "Set it in the web app");
         }
@@ -209,8 +223,7 @@ static void run(void) {
                 open_ = 1;
                 failures = 0;
                 waiting = 0;
-                asks = answered = 0;
-                ask_at = now;
+                start_addr(&addr, addr_file, uid, now);
                 say("listening on channel 1");
                 listening(said, ht_sw);
             }
@@ -226,13 +239,13 @@ static void run(void) {
         if (!open_) { usleep(200000); continue; }
         /* the radio's backpack keeps its last VTx and head tracking packets and sends them again when asked: that
          * is how a receiver learns the HT switch, which the radio sends only when it changes */
-        if (!answered && asks < TG_BACKPACK_HT_ASK_TRIES && now >= ask_at) {
+        int to_all;
+        if (addr_probe(&addr, now, &to_all)) {
             static const uint8_t zero = 0;
             uint8_t req[16];
-            radio_send(req, msg_command(req, MSP_ELRS_REQU_VTX_PKT, &zero, 1));
-            asks++;
-            ask_at = now + TG_BACKPACK_HT_ASK_MS;
+            radio_send_to(req, msg_command(req, MSP_ELRS_REQU_VTX_PKT, &zero, 1), to_all);
         }
+        radio_address(addr.broadcast);      /* unconfirmed, it follows the asks */
         /* lines come in a burst, and the chip has few buffers */
         const int n = radio_receive(frame, now < burst ? TG_BACKPACK_OSD_BURST_POLL_MS : 100);
         if (n < 0) {
@@ -262,9 +275,14 @@ static void run(void) {
                 }
                 continue;
             }
-            answered = 1;
+            if (addr_heard(&addr, mono_ms())) {
+                radio_address(addr.broadcast);
+                say("the radio's backpack takes frames %s", addr.broadcast ? "to everyone" : "to the UID");
+                if (addr_save(addr_file, uid, addr.broadcast)) say("could not remember the way to the radio");
+            }
             if (m.kind == MSG_HEAD_TRACKING) {      /* a state, not a command: never a repeat to drop */
                 if (m.enabled != ht_sw) say("the radio's HT switch is %s", m.enabled ? "on" : "off");
+                if (m.enabled && ht_sw != 1) addr_kick(&addr, mono_ms());     /* it has a state to answer with now */
                 ht_switch(ht_sw = m.enabled);
                 continue;
             }

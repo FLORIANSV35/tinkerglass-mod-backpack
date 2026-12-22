@@ -619,11 +619,16 @@ int radio_receive(uint8_t *frame, int ms) {
 /* A frame goes every 20 ms: a chip that stalls must not hold tx_lock, and radio_close with it, for long */
 #define SEND_WAIT_MS 100
 
-int radio_send(const uint8_t *msp, size_t n) {
-    /* to the UID, as every backpack sends: an ESP8285 backpack (Backpack's src/Tx_main.cpp, PLATFORM_ESP8266) has
-     * only the UID as its ESP-NOW peer and never hears a frame to everyone */
+static int g_broadcast;
+
+void radio_address(int broadcast) { __atomic_store_n(&g_broadcast, broadcast ? 1 : 0, __ATOMIC_RELEASE); }
+
+int radio_send(const uint8_t *msp, size_t n) { return radio_send_to(msp, n, __atomic_load_n(&g_broadcast, __ATOMIC_ACQUIRE)); }
+
+int radio_send_to(const uint8_t *msp, size_t n, int broadcast) {
+    static const uint8_t everyone[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
     uint8_t frame[RING_FRAME];
-    const size_t len = espnow_frame(frame, sizeof frame, g.uid, g.uid, msp, n);
+    const size_t len = espnow_frame(frame, sizeof frame, broadcast ? everyone : g.uid, g.uid, msp, n);
     if (!len) return -1;
     msg_t m;
     int rc = -1;
@@ -633,7 +638,7 @@ int radio_send(const uint8_t *msp, size_t n) {
         put32(&m, NL80211_ATTR_IFINDEX, (uint32_t)g.ifindex);
         put32(&m, NL80211_ATTR_WIPHY_FREQ, TG_BACKPACK_RADIO_CHANNEL_MHZ);
         put(&m, NL80211_ATTR_FRAME, frame, (int)len);
-        put(&m, NL80211_ATTR_DONT_WAIT_FOR_ACK, NULL, 0);   /* the next one follows in 20 ms */
+        put(&m, NL80211_ATTR_DONT_WAIT_FOR_ACK, NULL, 0);   /* an acknowledgement says only that the chip heard */
         rc = ask_within(g.tx, &m, NULL, NULL, SEND_WAIT_MS) ? -1 : 0;
     }
     pthread_mutex_unlock(&g.tx_lock);
