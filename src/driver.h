@@ -11,4 +11,6 @@ typedef struct { size_t offset; uint32_t was, now; } driver_word_t;
 /* src must be size bytes with each word's was at its offset: dst becomes src with their now there. 0, or -1 with
  * the reason in err and no dst. src is only read. */
 int driver_patch(const char *src, const char *dst, size_t size, const driver_word_t *w, size_t count, char *err, size_t n);
+/* The same into an open file (a memfd), left at its start for finit_module */
+int driver_patch_fd(const char *src, int fd, size_t size, const driver_word_t *w, size_t count, char *err, size_t n);
 #endif

@@ -135,9 +135,31 @@ static void board_ini(void) {
     close(fd);
 }
 
-static int load(const char *run, char *err, size_t n) {
+static int insert_fd(int fd) { return (int)syscall(SYS_finit_module, fd, "", 0) ? -1 : 0; }
+
+/* The copy in memory (memfd_create, by its number: bionic has it from API 30), so that 12.9 MB are not written to
+ * flash at each start; on a file in run/ where memory is refused, by the kernel or by SELinux at the load */
+static int load_copy(const char *run, const driver_word_t *words, size_t count, char *err, size_t n) {
+    const int mem = (int)syscall(__NR_memfd_create, "backpack-wifi.ko", 1u /* MFD_CLOEXEC */);
+    if (mem >= 0) {
+        int rc = driver_patch_fd(TG_BACKPACK_RADIO_MODULE, mem, TG_BACKPACK_RADIO_MODULE_SIZE, words, count, err, n);
+        if (!rc) rc = insert_fd(mem);
+        const int e = errno;
+        close(mem);
+        if (!rc) return 0;
+        if (e != EPERM && e != EACCES && e != EINVAL) { errno = e; return -1; }
+    }
     char copy[256];
     snprintf(copy, sizeof copy, "%s/" TG_BACKPACK_RADIO_MODULE_COPY, run);
+    if (driver_patch(TG_BACKPACK_RADIO_MODULE, copy, TG_BACKPACK_RADIO_MODULE_SIZE, words, count, err, n)) return -1;
+    const int rc = insert(copy, 0);
+    const int e = errno;
+    unlink(copy);
+    errno = e;
+    return rc;
+}
+
+static int load(const char *run, char *err, size_t n) {
     /* the log level; and the netdev_info calls of sprdwl_cfg80211_mgmt_tx and sprdwl_report_mgmt_tx_status, which
      * log every frame sent whatever the level: each call a no-op, its relocation none, so the loader leaves it */
     static const driver_word_t words[] = {
@@ -147,8 +169,12 @@ static int load(const char *run, char *err, size_t n) {
         { TG_BACKPACK_RADIO_TX_LOG_RELOC, TG_BACKPACK_RADIO_RELOC_WAS, TG_BACKPACK_RADIO_RELOC_NOW },
         { TG_BACKPACK_RADIO_TX_STATUS_LOG_RELOC, TG_BACKPACK_RADIO_RELOC_WAS, TG_BACKPACK_RADIO_RELOC_NOW },
     };
-    if (driver_patch(TG_BACKPACK_RADIO_MODULE, copy, TG_BACKPACK_RADIO_MODULE_SIZE, words, sizeof words / sizeof *words, err, n))
-        return -1;
+    /* the file is checked before anything is unloaded: another firmware's driver stays as it is */
+    const int probe = open(TG_BACKPACK_RADIO_MODULE, O_RDONLY | O_CLOEXEC);
+    struct stat st;
+    const int fits = probe >= 0 && fstat(probe, &st) == 0 && (size_t)st.st_size == TG_BACKPACK_RADIO_MODULE_SIZE;
+    if (probe >= 0) close(probe);
+    if (!fits) { snprintf(err, n, "another firmware's %s", TG_BACKPACK_RADIO_MODULE); return -1; }
     int rc = -1;
     board_ini();
     if (!module_loaded(TG_BACKPACK_RADIO_MODULE_DEP_NAME) && insert(TG_BACKPACK_RADIO_MODULE_DEP, 1))
@@ -161,9 +187,9 @@ static int load(const char *run, char *err, size_t n) {
             /* the mark before the copy, so that a crash from here on leaves it; no mark, no copy */
             if (owner_mark(1))
                 snprintf(err, n, "cannot mark the radio as changed");
-            else if (insert(copy, 0))
-                snprintf(err, n, "the changed driver was refused: %s", strerror(errno));
-            else {
+            else if (load_copy(run, words, sizeof words / sizeof *words, err, n)) {
+                if (errno) snprintf(err, n, "the changed driver was refused: %s", strerror(errno));
+            } else {
                 g.loaded = 1;
                 rc = 0;
             }
@@ -173,7 +199,6 @@ static int load(const char *run, char *err, size_t n) {
             }
         }
     }
-    unlink(copy);
     return rc;
 }
 

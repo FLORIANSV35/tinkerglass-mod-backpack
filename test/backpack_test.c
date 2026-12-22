@@ -435,6 +435,14 @@ static void patching(const char *dir) {
     CHECK(driver_patch(src, dst, sizeof data - 1, one, 1, err, sizeof err), "a longer file: refused");
     CHECK(driver_patch(src, dst, sizeof data + 1, one, 1, err, sizeof err), "a shorter file: refused");
     CHECK(driver_patch(src, dst, sizeof data, past, 2, err, sizeof err), "an offset past the end: refused");
+
+    /* into an open file, as into the memfd: left at its start for finit_module */
+    const int mem = open(dst, O_RDWR | O_CREAT | O_TRUNC, 0600);
+    CHECK(mem >= 0 && driver_patch_fd(src, mem, sizeof data, two, 2, err, sizeof err) == 0, "changed into a file descriptor");
+    memset(got, 0, sizeof got);
+    CHECK(mem >= 0 && read(mem, got, sizeof got) == sizeof data && !memcmp(got + 20, "\x1f\x20\x03\xd5", 4), "read from its start");
+    if (mem >= 0) close(mem);
+    unlink(dst);
 }
 
 /* What the goggles send: SET_PTR as ExpressLRS's head trackers build it (tools/elrs_backpack.py of g3-elrs-headtracker,
