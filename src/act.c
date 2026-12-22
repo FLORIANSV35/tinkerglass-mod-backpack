@@ -139,7 +139,8 @@ int act_record(const char *dir, int start, char *said, size_t n) {
         return 0;
     }
     const int ok = replace(rec, start ? "on" : "off", start ? 2 : 3) == 0;
-    snprintf(said, n, "REC %s%s", start ? "start" : "stop", ok ? "" : ": not sent");
+    /* only passed on: whether it records is Analog FPV's to say, and some versions do not read this file */
+    snprintf(said, n, ok ? "REC %s passed to Analog FPV" : "REC %s: not passed on", start ? "start" : "stop");
     return ok ? 0 : -1;
 }
 

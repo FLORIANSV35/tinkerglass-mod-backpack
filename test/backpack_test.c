@@ -181,13 +181,13 @@ static void acting(const char *dir) {
     CHECK(!*file(dir, "analog.cmd") && strstr(file(dir, "analog.conf"), "freq_mhz=5806"), "out of the radio's range");
 
     act_record(dir, 1, said, sizeof said);
-    CHECK(!strcmp(file(dir, "rec-toggle"), "on"), "record");
+    CHECK(!strcmp(file(dir, "rec-toggle"), "on") && !strcmp(said, "REC start passed to Analog FPV"), "record: asked, not claimed");
     act_record(dir, 0, said, sizeof said);
-    CHECK(!strcmp(file(dir, "rec-toggle"), "off"), "stop");
+    CHECK(!strcmp(file(dir, "rec-toggle"), "off") && !strcmp(said, "REC stop passed to Analog FPV"), "stop");
     put_file(dir, "rec-toggle", "");
     put_file(dir, "analog.conf", "mode=0\n");
     act_record(dir, 1, said, sizeof said);
-    CHECK(!*file(dir, "rec-toggle"), "analog off records nothing");
+    CHECK(!*file(dir, "rec-toggle") && strstr(said, "analog is off"), "analog off records nothing");
 }
 
 static void radio_rec(void) {
