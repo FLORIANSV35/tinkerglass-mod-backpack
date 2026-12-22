@@ -115,7 +115,8 @@ static void espnow(void) {
     size_t size;
     CHECK(espnow_body(f, n, uid, &body, &size) && size == len && !memcmp(body, msg, len), "the message in a frame");
     CHECK(!espnow_body(f, n, other, &body, &size), "another sender");
-    memset(f + 4, 0xff, 6);                                 /* the radio's backpack sends to the UID, a race timer may not */
+    /* a radio's backpack and a race timer's (Tx_main.cpp, Timer_main.cpp) send to the UID they send from */
+    memset(f + 4, 0xff, 6);
     CHECK(!espnow_body(f, n, uid, &body, &size), "to everyone, from the UID: only a bind packet goes so");
     memcpy(f + 4, uid, 6);
     for (size_t cut = 0; cut < n; cut++) {                  /* exactly sized: the sanitiser sees a read past it */
@@ -488,6 +489,20 @@ static void ringing(void) {
              (const uint8_t *)&"wxyz"[i], 1);
     CHECK(drain(&r, 4, UID_TEST, got) == 4 && !strcmp(got, "wxyz"), "in the order sent, across the number's wrap");
 
+    /* what is counted, and a frame that lay in a buffer not yet known while a newer one was given out */
+    memset(mem, 0, sizeof mem);
+    CHECK(ring_open(&r, UID_TEST, mem_read, NULL) == 0 && !r.count.heard, "nothing heard yet");
+    land(a, UID_TEST, 4090, (const uint8_t *)"1", 1);
+    CHECK(drain(&r, 1, UID_TEST, got) == 1 && r.count.heard == 1 && !r.count.missed, "the first says nothing about those before");
+    land(a, UID_TEST, 1, (const uint8_t *)"2", 1);
+    CHECK(drain(&r, 1, UID_TEST, got) == 1 && r.count.heard == 2 && r.count.missed == 6, "six are missing, across the wrap");
+    land(far, UID_TEST, 0, (const uint8_t *)"3", 1);
+    CHECK(drain(&r, RING_SWEEP, UID_TEST, got) == 0 && r.count.late == 1 && r.count.missed == 5, "one of them turns up too late: not given out");
+    drain(&r, RING_SWEEP, UID_TEST, got);
+    land(a, UID_TEST, 4090, (const uint8_t *)"4", 1);
+    mem[a - MEM_AT + 29] = 1;                   /* new random bytes: a new frame */
+    CHECK(drain(&r, 1, UID_TEST, got) == 1 && got[0] == '4', "after a while a lower number is a radio that started anew");
+
     CHECK(!mem_outside, "nothing is read outside the buffers");
     mem_dead = 1;
     CHECK(ring_next(&r, f) == -1, "a chip that cannot be read");
@@ -617,55 +632,55 @@ static void settings(const char *dir) {
     unlink(path);
 }
 
-/* The way to the radio's backpack: asks alternate until one is answered, a recheck goes back to the UID */
+/* asks from now on, unanswered: how many go out within an hour, and how many of them to everyone */
+static int asks(addr_t *a, long long *t, int *to_all) {
+    int n = 0, bc;
+    *to_all = 0;
+    for (const long long end = *t + 3600000; *t < end; *t += 50)
+        if (addr_probe(a, *t, &bc)) { n++; *to_all += bc; }
+    return n;
+}
+
+/* The way to the radio's backpack: asks at the start and when the way comes to matter, none once one is answered */
 static void addressing(const char *dir) {
     addr_t a;
-    int bc = -1;
-    addr_start(&a, 0, 1000);
-    CHECK(addr_probe(&a, 1000, &bc) == 1 && bc == 0, "the first ask goes to the UID");
-    CHECK(addr_probe(&a, 1100, &bc) == 0, "one ask at a time");
-    CHECK(addr_heard(&a, 1100) == 1 && a.confirmed && !a.broadcast, "answered: to the UID");
-    CHECK(addr_heard(&a, 1200) == 0, "a message nobody asked for says nothing");
+    int bc = -1, to_all;
+    long long t = 1000;
+    addr_start(&a, 0, t);
+    CHECK(addr_probe(&a, t, &bc) == 1 && bc == 0, "the first ask goes to the UID");
+    CHECK(addr_probe(&a, t + 100, &bc) == 0, "one ask at a time");
+    CHECK(addr_heard(&a, t + 100) == 1 && a.confirmed && !a.broadcast, "answered: to the UID");
+    CHECK(addr_heard(&a, t + 200) == 0, "a message nobody asked for says nothing");
+    CHECK(asks(&a, &t, &to_all) == 0, "and no ask after an answer, as a VRx");
 
-    addr_start(&a, 0, 0);
-    addr_probe(&a, 0, &bc);
-    CHECK(addr_probe(&a, TG_BACKPACK_ADDR_WAIT_MS, &bc) == 0 && a.broadcast && !a.confirmed, "unanswered: everyone next");
-    CHECK(addr_heard(&a, TG_BACKPACK_ADDR_WAIT_MS + 1) == 0, "an answer after the wait is not one");
-    long long t = TG_BACKPACK_ADDR_WAIT_MS + TG_BACKPACK_ADDR_PROBE_MS;
-    CHECK(addr_probe(&a, t, &bc) == 1 && bc == 1, "the next ask goes to everyone");
-    CHECK(addr_heard(&a, t + 10) == 1 && a.confirmed && a.broadcast, "answered: to everyone");
+    addr_kick(&a, t);
+    CHECK(addr_probe(&a, t, &bc) == 1 && bc == 0, "the HT switch going on asks again");
+    CHECK(addr_heard(&a, t + 10) == 0 && a.confirmed, "still the same way: nothing new");
+    CHECK(asks(&a, &t, &to_all) == 0, "and quiet again");
 
-    t += 10 + TG_BACKPACK_ADDR_RECHECK_MS;
-    CHECK(addr_probe(&a, t, &bc) == 1 && bc == 0, "a recheck tries the UID");
-    t += TG_BACKPACK_ADDR_WAIT_MS;
-    CHECK(addr_probe(&a, t, &bc) == 0 && a.confirmed && a.broadcast, "unanswered recheck: still everyone");
-    t += TG_BACKPACK_ADDR_RECHECK_MS;
+    /* one lost answer does not move a radio that takes both ways away from the UID */
+    addr_kick(&a, t);
     addr_probe(&a, t, &bc);
-    CHECK(addr_heard(&a, t + 5) == 1 && a.confirmed && !a.broadcast, "the UID answers: back to the standard way");
+    CHECK(addr_probe(&a, t + TG_BACKPACK_ADDR_WAIT_MS, &bc) == 0 && a.confirmed && !a.broadcast, "unanswered: the way stays");
+    CHECK(addr_heard(&a, t + TG_BACKPACK_ADDR_WAIT_MS + 1) == 0, "an answer after the wait is not one");
+    t += TG_BACKPACK_ADDR_PROBE_MS;
+    CHECK(addr_probe(&a, t, &bc) == 1 && bc == 0, "the UID once more, a second later");
+    CHECK(addr_probe(&a, t + TG_BACKPACK_ADDR_PROBE_MS - 1, &bc) == 0, "not sooner");
+    t += TG_BACKPACK_ADDR_PROBE_MS;
+    CHECK(addr_probe(&a, t, &bc) == 1 && bc == 1 && !a.broadcast, "then everyone, while frames go on to the UID");
+    CHECK(addr_heard(&a, t + 10) == 1 && a.confirmed && a.broadcast, "answered: to everyone from now");
 
-    t += 5 + TG_BACKPACK_ADDR_REFRESH_MS;
-    CHECK(addr_probe(&a, t, &bc) == 1 && bc == 0, "confirmed: an ask the way in use every refresh");
-    t += TG_BACKPACK_ADDR_WAIT_MS;
-    CHECK(addr_probe(&a, t, &bc) == 0 && a.confirmed && !a.broadcast, "one unanswered ask: a lost frame, same way");
-    for (int i = 1; i < TG_BACKPACK_ADDR_MISSES; i++) {
-        t += TG_BACKPACK_ADDR_REFRESH_MS;
-        CHECK(addr_probe(&a, t, &bc) == 1 && bc == 0, "the next refresh");
-        t += TG_BACKPACK_ADDR_WAIT_MS;
-        addr_probe(&a, t, &bc);
-    }
-    CHECK(!a.confirmed && a.broadcast, "the UID stops answering: look again");
+    addr_kick(&a, t + 20);
+    CHECK(addr_probe(&a, t + 20, &bc) == 1 && bc == 0 && a.broadcast, "next time the UID is asked first again");
+    CHECK(addr_heard(&a, t + 30) == 1 && !a.broadcast, "and taken back once it answers");
 
-    addr_start(&a, 1, 0);
-    CHECK(addr_probe(&a, 0, &bc) == 1 && bc == 1, "a remembered way is asked first");
-    addr_probe(&a, TG_BACKPACK_ADDR_WAIT_MS, &bc);
-    for (int i = 1; i < TG_BACKPACK_ADDR_PROBES; i++) {
-        t = a.next;
-        CHECK(addr_probe(&a, t, &bc) == 1 && bc == (i % 2 == 0), "asks alternate");
-        addr_probe(&a, t + TG_BACKPACK_ADDR_WAIT_MS, &bc);
-    }
-    CHECK(addr_probe(&a, t + 3600000, &bc) == 0, "then it waits for the radio, as a VRx does");
-    addr_kick(&a, t + TG_BACKPACK_ADDR_WAIT_MS + 1);
-    CHECK(addr_probe(&a, t + TG_BACKPACK_ADDR_WAIT_MS + 1, &bc) == 1, "the HT switch going on asks at once");
+    addr_start(&a, 1, t);
+    CHECK(asks(&a, &t, &to_all) == TG_BACKPACK_ADDR_PROBES && to_all == TG_BACKPACK_ADDR_PROBES / 3, "no radio: so many asks, then it waits, as a VRx does");
+    CHECK(a.broadcast && !a.confirmed, "in the way remembered");
+    addr_kick(&a, t);
+    CHECK(addr_probe(&a, t, &bc) == 1, "the HT switch going on asks at once");
+    addr_kick(&a, t + 10);
+    CHECK(addr_probe(&a, t + 11, &bc) == 0, "never two asks at a time");
 
     char path[300];
     snprintf(path, sizeof path, "%s/addressing", dir);

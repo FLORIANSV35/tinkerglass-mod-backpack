@@ -40,7 +40,10 @@ static void start_addr(addr_t *a, const char *file, const uint8_t uid[6], long l
 }
 
 static void close_radio(void) {
-    if (!radio_close()) return;
+    const int rc = radio_close();
+    const ring_count_t c = radio_count();
+    if (c.heard) say("heard %u frames from the radio, at most %u lost, %u found too late", c.heard, c.missed, c.late);
+    if (!rc) return;
     say("could not make the Wi-Fi interface a station again");
     if (radio_recover(g_run, 0) == -1) say("and could not give the Wi-Fi back: restart the goggles before another Wi-Fi");
 }
@@ -103,7 +106,9 @@ void run(void) {
         const long long now = now_ms();
         if (now >= reread) {
             reread = now + 1000;
+            const int ht_was_on = ht_on;
             ht_on = on("head_tracking");
+            if (ht_on && !ht_was_on) addr_kick(&addr, now);
             const int want = from_radio("osd");
             if (show_osd && !want) osd_blank(&osd);
             show_osd = want;
@@ -166,17 +171,14 @@ void run(void) {
         }
         if (!open_) { nap_ms(200); continue; }
         /* the radio's backpack keeps its last VTx and head tracking packets and sends them again when asked: that
-         * is how a receiver learns the HT switch, which the radio sends only when it changes. Once the way is known
-         * the asks go on for that switch alone (addr.h): not without head tracking, as other receivers hear the
-         * answers too */
+         * is how a receiver learns the HT switch, which the radio sends only when it changes */
         int to_all;
-        if ((ht_on || !addr.confirmed) && addr_probe(&addr, now, &to_all)) {
+        if (addr_probe(&addr, now, &to_all)) {
             static const uint8_t zero = 0;
             uint8_t req[16];
             radio_send_to(req, msg_command(req, MSP_ELRS_REQU_VTX_PKT, &zero, 1), to_all);
             answer_until = addr.until;
         }
-        radio_address(addr.broadcast);      /* unconfirmed, it follows the asks */
         /* lines come in a burst, and the chip has few buffers */
         const int n = radio_receive(frame, now < burst ? TG_BACKPACK_OSD_BURST_POLL_MS : 100);
         if (n < 0) {
@@ -213,7 +215,8 @@ void run(void) {
             }
             if (m.kind == MSG_HEAD_TRACKING) {      /* a state, not a command: never a repeat to drop */
                 if (m.enabled != ht_sw) say("the radio's HT switch is %s", m.enabled ? "on" : "off");
-                if (m.enabled && ht_sw != 1) addr_kick(&addr, now_ms());     /* it has a state to answer with now */
+                /* it has a state to answer with now. An answer that says so has just shown that the way works */
+                if (ht_on && m.enabled && ht_sw != 1 && now_ms() >= answer_until) addr_kick(&addr, now_ms());
                 ht_switch(ht_sw = m.enabled);
                 continue;
             }

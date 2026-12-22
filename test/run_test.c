@@ -18,6 +18,9 @@
 #include "../src/config.c"
 #include "../src/espnow.c"
 #include "../src/keeper.c"
+#define main backpack_main
+#include "../src/main.c"
+#undef main
 #include "../src/msg.c"
 #include "../src/osd.c"
 #include "../src/owner.c"
@@ -52,6 +55,8 @@ int radio_open(const uint8_t uid[6], const char *run, char *err, size_t n) {
 int radio_close(void) { w->closes++; w->open_now = 0; return 0; }
 int radio_recover(const char *run, int patient) { (void)run; (void)patient; w->recovers++; return w->left_for-- > 0 ? RADIO_BUSY : 0; }
 void radio_cancel(void) {}
+int radio_phy(FILE *out) { (void)out; return 0; }
+ring_count_t radio_count(void) { return (ring_count_t){ .heard = (unsigned)w->said }; }
 void radio_address(int broadcast) { (void)broadcast; }
 int radio_send_to(const uint8_t *msp, size_t n, int broadcast) { (void)msp; (void)n; (void)broadcast; w->asks++; return 0; }
 const char *radio_holder(void) { return "Somebody"; }
@@ -116,7 +121,8 @@ static void listening_run(void) {
     run_for(8000);
     CHECK(w->opens == 1 && w->closes == 1, "opened once, and given back at the end");
     CHECK(w->said == 3 && w->switches == 3 && w->ht_switch == 1, "each change of the radio's HT switch is taken");
-    CHECK(w->asks > 0, "the radio was asked for its state");
+    /* unanswered ones at the start, a second apart, and again at each time the switch goes on */
+    CHECK(w->asks >= 7 && w->asks <= 10, "the radio was asked for its state, as often as a receiver asks");
     CHECK(strstr(file(g_log), "HT switch is off") && strstr(file(g_log), "down"), "the log has it");
 }
 
@@ -175,6 +181,62 @@ static void keeping(void) {
     CHECK(kept(0, 3, 1) == 0 && !w->recovers, "another run is up: the radio is its business");
 }
 
+/* The command as the menu runs it */
+static int command(const char *name) {
+    char *argv[] = { (char *)"backpack", (char *)name, NULL };
+    return backpack_main(2, argv);
+}
+
+/* Waits until the run that is up has ended, however it was asked to */
+static void ended(pid_t pid) {
+    const int fd = owner_watch(pid);
+    CHECK(fd >= 0 && owner_ended(fd, 5000), "the run ends");
+    if (fd >= 0) close(fd);
+}
+
+/* Start at power-on, by the commands: only when it is set and nobody switched the mod off since this power-on */
+static void power_on(void) {
+    char off[240];
+    snprintf(off, sizeof off, "%s/switched-off", g_run);
+    unlink(g_state);
+    memset(w, 0, sizeof *w);
+    w->now = 1000000;
+    w->end = 1LL << 60;                 /* a run stays up until it is stopped */
+    g_stop = 0;                         /* the runs above ended with it set, and a new one is a fork of this */
+    put(g_config, "bind_phrase=a test phrase\n");
+    CHECK(command("autostart") == 0 && !running(), "never set: not started");
+    put(g_config, "bind_phrase=a test phrase\nstart_at_power_on=0\n");
+    CHECK(command("autostart") == 0 && !running(), "turned off: not started");
+    put(g_config, "bind_phrase=a test phrase\nstart_at_power_on=1\n");
+    CHECK(command("autostart") == 0 && running(), "set: started");
+    pid_t pid = running();
+    CHECK(command("autostart") == 0 && running() == pid, "already up: left as it is, never switched off");
+
+    kill(pid, SIGTERM);                 /* what a reload of the goggles' UI does */
+    ended(pid);
+    CHECK(command("autostart") == 0 && running() && running() != pid, "after a UI reload: back");
+    pid = running();
+    kill(pid, SIGKILL);
+    CHECK(command("autostart") == 0 && running() && running() != pid, "right after a kill: back too");
+
+    CHECK(command("toggle") == 0 && !running() && !access(off, F_OK), "switched off by hand: marked");
+    CHECK(command("autostart") == 0 && !running(), "and not started again by itself");
+    put(off, "00000000-0000-0000-0000-000000000000");
+    CHECK(command("autostart") == 0 && running(), "at the next power-on it is");
+    CHECK(command("toggle") == 0 && command("toggle") == 0 && running() && access(off, F_OK), "switched on by hand: no mark");
+    pid = running();
+    CHECK(command("down") == 0 && !running() && command("autostart") == 0 && running(), "`down` is not a hand's: no mark");
+    command("down");
+
+    memset(w, 0, sizeof *w);
+    w->now = 1000000;
+    w->end = 1LL << 60;
+    w->busy_until_open = 1 << 30;
+    CHECK(command("autostart") == 0 && running(), "another Wi-Fi is on: up all the same, waiting for it");
+    pid = running();
+    CHECK(command("down") == 0 && !running() && !w->open_now, "without touching the radio");
+}
+
 int main(int argc, char **argv) {
     if (argc < 2 || chdir(argv[1])) return 2;
     w = mmap(NULL, sizeof *w, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
@@ -187,5 +249,6 @@ int main(int argc, char **argv) {
     trouble();
     channel();
     keeping();
+    power_on();
     return failed;
 }
