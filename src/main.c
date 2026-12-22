@@ -78,7 +78,9 @@ static int on(const char *key) { return config_on(g_config, key); }
 static int analog(void) { return access(TG_PATH_ANALOG_DIR, F_OK) == 0; }
 
 static void close_radio(void) {
-    if (radio_close()) say("could not make the Wi-Fi interface a station again");
+    if (!radio_close()) return;
+    say("could not make the Wi-Fi interface a station again");
+    if (radio_recover(g_run)) say("and could not give the Wi-Fi back: restart the goggles before another Wi-Fi");
 }
 
 static int from_radio(const char *key) { return config_from_radio(g_config, key); }
@@ -295,6 +297,7 @@ static void run(void) {
     }
     ht_stop();                          /* before the radio goes: it sends on it */
     if (open_) close_radio();
+    else if (radio_recover(g_run)) say("could not give the Wi-Fi back");    /* the copy another Wi-Fi had, now free */
     osd_close(&osd);
     say("down");
 }
@@ -364,15 +367,18 @@ static int autostart(void) {
 
 static int down(void) {
     const pid_t pid = running();
-    if (!pid) return 0;
-    kill(pid, SIGTERM);
-    for (int i = 0; i < 200 && running(); i++) usleep(50000);      /* it unloads the driver */
-    if (running()) {
-        kill(pid, SIGKILL);
-        static osd_t osd;
-        osd_open(&osd, TG_PATH_ANALOG_DIR "/" TG_BACKPACK_ANALOG_OSD_FILE);   /* its text would stay on the picture */
-        osd_close(&osd);
+    if (pid) {
+        kill(pid, SIGTERM);
+        for (int i = 0; i < 200 && running(); i++) usleep(50000);      /* it unloads the driver */
+        if (running()) {
+            kill(pid, SIGKILL);
+            for (int i = 0; i < 40 && running(); i++) usleep(50000);
+            static osd_t osd;
+            osd_open(&osd, TG_PATH_ANALOG_DIR "/" TG_BACKPACK_ANALOG_OSD_FILE);   /* its text would stay on the picture */
+            osd_close(&osd);
+        }
     }
+    radio_recover(g_run);       /* what a run killed before giving the radio back left of it; nothing otherwise */
     unlink(g_status);
     unlink(g_state);
     return 0;
@@ -394,6 +400,7 @@ int main(int argc, char **argv) {
         if (!pid) { fprintf(stderr, "backpack: not running\n"); return 1; }
         return kill(pid, SIGUSR1) ? 1 : 0;
     }
-    fprintf(stderr, "usage: backpack up|down|toggle|autostart|recenter\n");
+    if (!strcmp(cmd, "phy")) return radio_phy(stdout);
+    fprintf(stderr, "usage: backpack up|down|toggle|autostart|recenter|phy\n");
     return 2;
 }

@@ -21,6 +21,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/inotify.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -34,6 +35,7 @@
 #include "radio.h"
 #include "ring.h"
 #include "tg_backpack_contract.h"
+#include "tg_contract.h"
 
 #define NPI_CMD 1               /* the driver's SPRDWL_NL family: command and attributes */
 #define NPI_IFINDEX 1
@@ -85,8 +87,21 @@ static int daemons(void) {
     return found;
 }
 
+static long long g_busy_at;              /* when another Wi-Fi was last seen holding the radio, 0 never */
+
 /* Also while the network mod's link is coming up, before its daemons run: the radio is given back first */
-static int taken(void) { return daemons() || owner_network(g.run); }
+static int taken(void) {
+    const int t = daemons() || owner_network(g.run);
+    if (t) __atomic_store_n(&g_busy_at, mono_ms(), __ATOMIC_RELAXED);
+    return t;
+}
+
+/* Taken, or given back less than quiet_ms ago: not yet ours again */
+static int not_free(void) {
+    if (taken()) return 1;
+    const long long at = __atomic_load_n(&g_busy_at, __ATOMIC_RELAXED);
+    return at && mono_ms() - at < TG_BACKPACK_RADIO_QUIET_MS;
+}
 
 /* ---- the driver ---- */
 
@@ -175,6 +190,17 @@ static int load(const char *run, char *err, size_t n) {
     const int fits = probe >= 0 && fstat(probe, &st) == 0 && (size_t)st.st_size == TG_BACKPACK_RADIO_MODULE_SIZE;
     if (probe >= 0) close(probe);
     if (!fits) { snprintf(err, n, "another firmware's %s", TG_BACKPACK_RADIO_MODULE); return -1; }
+    /* our copy is still loaded since an earlier run this boot (it gave the radio to another Wi-Fi, or died): taken as
+     * it is, with what that run kept for giving it back; never DJI's driver taken for the stock one */
+    if (owner_marked() && module_loaded(TG_BACKPACK_RADIO_MODULE_NAME)) {
+        owner_record_t r;
+        owner_record_load(run, &r);
+        g.had_stock = r.stock;
+        memcpy(g.mac, r.mac, 6);
+        g.has_mac = r.has_mac;
+        g.loaded = 1;
+        return 0;
+    }
     int rc = -1;
     board_ini();
     if (!module_loaded(TG_BACKPACK_RADIO_MODULE_DEP_NAME) && insert(TG_BACKPACK_RADIO_MODULE_DEP, 1))
@@ -266,6 +292,10 @@ static int interface_up(const uint8_t uid[6]) {
         memcpy(g.mac, r.ifr_hwaddr.sa_data, 6);
         g.has_mac = 1;
     }
+    /* before the UID: a crash from here on finds what to give back */
+    owner_record_t keep = { .stock = g.had_stock, .has_mac = g.has_mac };
+    memcpy(keep.mac, g.mac, 6);
+    if (!rc && owner_record_save(g.run, &keep)) rc = -1;
     memset(&r.ifr_ifru, 0, sizeof r.ifr_ifru);
     r.ifr_hwaddr.sa_family = ARPHRD_ETHER;
     memcpy(r.ifr_hwaddr.sa_data, uid, 6);
@@ -328,6 +358,7 @@ static int ask_within(int fd, msg_t *m, void (*got)(struct nlmsghdr *, void *), 
         for (struct nlmsghdr *h = (void *)buf; NLMSG_OK(h, n); h = NLMSG_NEXT(h, n)) {
             if (h->nlmsg_seq != m->n.nlmsg_seq) continue;
             if (h->nlmsg_type == NLMSG_ERROR) return ((struct nlmsgerr *)NLMSG_DATA(h))->error;
+            if (h->nlmsg_type == NLMSG_DONE) return 0;      /* the end of a dump */
             if (got) got(h, arg);
         }
     }
@@ -347,12 +378,20 @@ static uint16_t family(const char *name) {
     return ask(g.cmd, &m, on_family, &id) ? 0 : id;
 }
 
-static int set_type(uint32_t type) {
+static int set_type_on(int fd, uint32_t type) {
     msg_t m;
     start(&m, g.nl80211, NL80211_CMD_SET_INTERFACE);
     put32(&m, NL80211_ATTR_IFINDEX, (uint32_t)g.ifindex);
     put32(&m, NL80211_ATTR_IFTYPE, type);
-    return ask(g.cmd, &m, NULL, NULL) ? -1 : 0;
+    return ask(fd, &m, NULL, NULL) ? -1 : 0;
+}
+static int set_type(uint32_t type) { return set_type_on(g.cmd, type); }
+
+static void stop_ap_on(int fd) {
+    msg_t m;
+    start(&m, g.nl80211, NL80211_CMD_STOP_AP);
+    put32(&m, NL80211_ATTR_IFINDEX, (uint32_t)g.ifindex);
+    ask(fd, &m, NULL, NULL);
 }
 
 /* The hidden AP: a beacon with an empty SSID, every beacon_tu, WPA2-PSK announced. Owned by g.cmd: the kernel stops
@@ -471,23 +510,106 @@ static int listen_up(const uint8_t uid[6], char *err, size_t n) {
     return -1;
 }
 
+/* ---- giving the radio to another Wi-Fi ---- */
+
+static int g_handed, g_restored;        /* handed over (once a listening), and the interface given back with it */
+static volatile int g_guard_stop;
+static pthread_t g_guard;
+static int g_guarding;
+
+/* At once and without unloading anything, from any thread, on its own netlink socket fd (the main thread may be
+ * waiting on g.cmd for the chip): no more sending, no frames registered, the access point stopped (which also ends
+ * g.cmd's ownership of it, so closing g.cmd later stops nobody's), and while no hostapd or wpa_supplicant runs yet,
+ * the interface down, a station, its own address. The copy of the driver stays loaded, the mark with it; the other
+ * Wi-Fi runs on it. radio_close leaves the rest */
+static void hand_over(int fd) {
+    if (__atomic_exchange_n(&g_handed, 1, __ATOMIC_ACQ_REL)) return;
+    pthread_mutex_lock(&g.tx_lock);
+    if (g.tx >= 0) close(g.tx);
+    g.tx = -1;
+    pthread_mutex_unlock(&g.tx_lock);
+    const int events = __atomic_exchange_n(&g.events, -1, __ATOMIC_ACQ_REL);
+    if (events >= 0) close(events);
+    if (fd < 0 || !g.ifindex) return;
+    stop_ap_on(fd);
+    if (!daemons()) {
+        interface_down();
+        set_type_on(fd, NL80211_IFTYPE_STATION);
+        restore_interface();
+        __atomic_store_n(&g_restored, 1, __ATOMIC_RELEASE);
+    }
+}
+
+static void watch(int in, const char *dir) { inotify_add_watch(in, dir, IN_CREATE | IN_MOVED_TO | IN_ONLYDIR); }
+
+/* Watches for another Wi-Fi apart from the loop, which can wait 3 s on the chip: the network mod's state file the
+ * moment it is published (it writes a temporary file and links or renames it), and hostapd or wpa_supplicant every
+ * guard_ms. Its run directory may not exist yet: the run root is watched for it */
+static void *guard(void *arg) {
+    (void)arg;
+    char net[260], root[220];
+    snprintf(root, sizeof root, "%s/..", g.run);
+    snprintf(net, sizeof net, "%s/" TG_NETWORK_MOD, root);
+    const int fd = open_netlink(), in = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (in >= 0) { watch(in, root); watch(in, net); }
+    while (!g_guard_stop) {
+        struct pollfd p = { in, POLLIN, 0 };
+        if (poll(&p, in >= 0 ? 1 : 0, TG_BACKPACK_RADIO_GUARD_MS) > 0) {
+            char buf[1024] __attribute__((aligned(__alignof__(struct inotify_event))));
+            while (read(in, buf, sizeof buf) > 0) {}
+            watch(in, net);                         /* again: it may just have been created */
+        }
+        if (!g_guard_stop && taken()) { hand_over(fd); break; }
+    }
+    if (in >= 0) close(in);
+    if (fd >= 0) close(fd);
+    return NULL;
+}
+
+static void guard_stop(void) {
+    if (!g_guarding) return;
+    g_guard_stop = 1;
+    pthread_join(g_guard, NULL);
+    g_guarding = 0;
+}
+
 int radio_open(const uint8_t uid[6], const char *run, char *err, size_t n) {
     snprintf(g.run, sizeof g.run, "%s", run);
-    if (taken()) return RADIO_BUSY;
+    if (not_free()) return RADIO_BUSY;
     if (owner_take(run)) { snprintf(err, n, "cannot take the radio's lock"); return -1; }
     if (taken()) { owner_give(); return RADIO_BUSY; }   /* one may have started before the lock was held */
     if (load(run, err, n)) { owner_give(); return -1; }
-    if (listen_up(uid, err, n) == 0) return 0;
+    g_handed = g_restored = 0;
+    if (listen_up(uid, err, n) == 0) {
+        g_guard_stop = 0;
+        g_guarding = pthread_create(&g_guard, NULL, guard, NULL) == 0;
+        return 0;
+    }
     radio_close();
     return -1;
 }
 
+/* The interface is there and up: someone else's `network down` (Network's, after its crash) brings it down, and the
+ * chip then hears nothing while the mod would say Ready */
+static int interface_running(void) {
+    if (!if_nametoindex(g.ifname)) return 0;
+    const int s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (s < 0) return 1;                        /* cannot tell: not a reason to stop */
+    struct ifreq r;
+    memset(&r, 0, sizeof r);
+    snprintf(r.ifr_name, IFNAMSIZ, "%s", g.ifname);
+    const int up = ioctl(s, SIOCGIFFLAGS, &r) != 0 || (r.ifr_flags & IFF_UP);
+    close(s);
+    return up;
+}
+
 int radio_receive(uint8_t *frame, int ms) {
+    if (__atomic_load_n(&g_handed, __ATOMIC_ACQUIRE)) return RADIO_BUSY;
     const long long now = mono_ms();
     if (now - g.checked >= CHECK_MS) {
         g.checked = now;
         if (taken()) return RADIO_BUSY;
-        if (!if_nametoindex(g.ifname)) return -1;
+        if (!interface_running()) return -1;
     }
     const int n = ring_next(&g.ring, frame);
     if (n == 0) usleep(1000u * (unsigned)(ms < TG_BACKPACK_RADIO_POLL_MS ? ms : TG_BACKPACK_RADIO_POLL_MS));
@@ -518,34 +640,149 @@ int radio_send(const uint8_t *msp, size_t n) {
     return rc;
 }
 
+/* Two ways. Another Wi-Fi wants the radio (it runs, or the network mod's link is starting): handed over as above,
+ * nothing unloaded. Nobody: the access point stopped, the interface a station with its own address, the copy
+ * unloaded and DJI's driver back if it was there */
 int radio_close(void) {
-    const int other = daemons();
+    guard_stop();
+    const int other = __atomic_load_n(&g_handed, __ATOMIC_ACQUIRE) || taken();
     int rc = 0;
+    if (other) hand_over(g.cmd);
     pthread_mutex_lock(&g.tx_lock);
     if (g.tx >= 0) close(g.tx);
     g.tx = -1;
     pthread_mutex_unlock(&g.tx_lock);
     if (!other && g.cmd >= 0 && g.ifindex) {        /* the AP goes with g.cmd; the interface a station again */
-        msg_t m;
-        start(&m, g.nl80211, NL80211_CMD_STOP_AP);
-        put32(&m, NL80211_ATTR_IFINDEX, (uint32_t)g.ifindex);
-        ask(g.cmd, &m, NULL, NULL);
-        /* a station again, for DJI's Wi-Fi or the Network mod, even if the copy of the driver stays loaded */
+        stop_ap_on(g.cmd);
         if (interface_down() || set_type(NL80211_IFTYPE_STATION)) rc = -1;
     }
-    int *const fds[] = { &g.events, &g.cmd };
-    for (size_t i = 0; i < sizeof fds / sizeof *fds; i++) {
-        if (*fds[i] >= 0) close(*fds[i]);
-        *fds[i] = -1;
-    }
-    /* Another Wi-Fi already runs on this driver: unloading it would cut that Wi-Fi off */
+    const int events = __atomic_exchange_n(&g.events, -1, __ATOMIC_ACQ_REL);
+    if (events >= 0) close(events);
+    if (g.cmd >= 0) close(g.cmd);
+    g.cmd = -1;
     if (!other && g.ifname[0]) restore_interface();
+    /* Another Wi-Fi runs on this driver, or is about to: unloading it would cut that Wi-Fi off */
     if (g.loaded && !other && remove_module(TG_BACKPACK_RADIO_MODULE_NAME) == 0) {
         owner_mark(0);                          /* the copy and its address are gone with it */
+        owner_record_drop(g.run);
         if (g.had_stock) insert(TG_BACKPACK_RADIO_MODULE, 1);
     }
     g.loaded = g.has_mac = 0;
     g.ifname[0] = 0;
     owner_give();
     return rc;
+}
+
+/* What a run that died (SIGKILL after the 10 s of `down`) or could not give the radio back left: the copy, the UID as
+ * the interface's address, an access point's type. Given back as radio_close does, when nobody holds the lock (no run
+ * is alive), the mark is this boot's and no other Wi-Fi runs on the copy. 0 nothing left or given back, -1 not */
+int radio_recover(const char *run) {
+    snprintf(g.run, sizeof g.run, "%s", run);
+    if (owner_take(run)) return 0;                      /* a run is alive: it is its to give back */
+    int rc = 0;
+    if (owner_marked() && !taken()) {
+        owner_record_t r;
+        owner_record_load(run, &r);
+        memcpy(g.mac, r.mac, 6);
+        g.has_mac = r.has_mac;
+        g.ifname[0] = 0;
+        for (int i = 0; i < 4 && !g.ifname[0]; i++) {
+            char p[96];
+            snprintf(g.ifname, sizeof g.ifname, TG_BACKPACK_RADIO_INTERFACE_PREFIX "%d", i);
+            snprintf(p, sizeof p, "/sys/class/net/%s/phy80211", g.ifname);
+            if (access(p, F_OK) || !(g.ifindex = (int)if_nametoindex(g.ifname))) g.ifname[0] = 0;
+        }
+        if (g.ifname[0] && (g.cmd = open_netlink()) >= 0 && (g.nl80211 = family("nl80211"))) {
+            msg_t m;
+            start(&m, g.nl80211, NL80211_CMD_STOP_AP);
+            put32(&m, NL80211_ATTR_IFINDEX, (uint32_t)g.ifindex);
+            ask(g.cmd, &m, NULL, NULL);
+            if (interface_down() || set_type(NL80211_IFTYPE_STATION)) rc = -1;
+            restore_interface();
+        }
+        if (g.cmd >= 0) close(g.cmd);
+        g.cmd = -1;
+        if (remove_module(TG_BACKPACK_RADIO_MODULE_NAME) == 0) {
+            owner_mark(0);
+            owner_record_drop(run);
+            if (r.stock) insert(TG_BACKPACK_RADIO_MODULE, 1);
+        } else rc = -1;
+    }
+    g.ifname[0] = 0;
+    g.has_mac = 0;
+    owner_give();
+    return rc;
+}
+
+/* ---- diagnosis (test T1): what the chip offers, and whether an interface of our own can send ---- */
+
+static const char *iftype_name(int t) {
+    static const char *const names[] = { "unspecified", "IBSS", "managed", "AP", "AP/VLAN", "WDS", "monitor", "mesh point",
+                                         "P2P-client", "P2P-GO", "P2P-device", "OCB", "NAN" };
+    return t >= 0 && t < (int)(sizeof names / sizeof *names) ? names[t] : "?";
+}
+
+static void print_types(FILE *out, const struct nlattr *a) {
+    EACH(t, DATA(a), LEN(a)) fprintf(out, " %s", iftype_name(t->nla_type & NLA_TYPE_MASK));
+    fputc('\n', out);
+}
+
+static void on_wiphy(struct nlmsghdr *h, void *arg) {
+    FILE *out = arg;
+    EACH_ATTR(a, h) {
+        const int type = a->nla_type & NLA_TYPE_MASK;
+        if (type == NL80211_ATTR_WIPHY_NAME) {     /* a split dump names the wiphy in each of its parts: once is enough */
+            static char last[32];
+            char name[32];
+            snprintf(name, sizeof name, "%.*s", LEN(a), (const char *)DATA(a));
+            if (strcmp(name, last)) fprintf(out, "wiphy %s\n", name);
+            snprintf(last, sizeof last, "%s", name);
+        }
+        else if (type == NL80211_ATTR_SUPPORTED_IFTYPES) { fprintf(out, "  modes:"); print_types(out, a); }
+        else if (type == NL80211_ATTR_SOFTWARE_IFTYPES) { fprintf(out, "  software modes:"); print_types(out, a); }
+        else if (type == NL80211_ATTR_INTERFACE_COMBINATIONS) {
+            EACH(c, DATA(a), LEN(a)) {
+                fprintf(out, "  combination:");
+                EACH(f, DATA(c), LEN(c)) {
+                    const int ft = f->nla_type & NLA_TYPE_MASK;
+                    if (ft == NL80211_IFACE_COMB_LIMITS)
+                        EACH(l, DATA(f), LEN(f)) {
+                            unsigned max = 0;
+                            fprintf(out, " #{");
+                            EACH(x, DATA(l), LEN(l)) {
+                                if ((x->nla_type & NLA_TYPE_MASK) == NL80211_IFACE_LIMIT_MAX && LEN(x) >= 4) memcpy(&max, DATA(x), 4);
+                                if ((x->nla_type & NLA_TYPE_MASK) == NL80211_IFACE_LIMIT_TYPES)
+                                    EACH(t, DATA(x), LEN(x)) fprintf(out, " %s", iftype_name(t->nla_type & NLA_TYPE_MASK));
+                            }
+                            fprintf(out, " } <= %u,", max);
+                        }
+                    else if (LEN(f) >= 4 && (ft == NL80211_IFACE_COMB_MAXNUM || ft == NL80211_IFACE_COMB_NUM_CHANNELS)) {
+                        unsigned v;
+                        memcpy(&v, DATA(f), 4);
+                        fprintf(out, " %s <= %u", ft == NL80211_IFACE_COMB_MAXNUM ? "total" : "#channels", v);
+                    }
+                }
+                fputc('\n', out);
+            }
+        } else if (type == NL80211_ATTR_TX_FRAME_TYPES) {
+            EACH(t, DATA(a), LEN(a)) {
+                int action = 0;
+                EACH(f, DATA(t), LEN(t)) if (LEN(f) >= 2 && *(uint16_t *)DATA(f) == 0x00d0) action = 1;
+                fprintf(out, "  sends action frames (0xd0) as %s: %s\n", iftype_name(t->nla_type & NLA_TYPE_MASK), action ? "yes" : "no");
+            }
+        }
+    }
+}
+
+int radio_phy(FILE *out) {
+    if ((g.cmd = open_netlink()) < 0 || !(g.nl80211 = family("nl80211"))) { fprintf(out, "no nl80211\n"); return 1; }
+    msg_t m;
+    start(&m, g.nl80211, NL80211_CMD_GET_WIPHY);
+    m.n.nlmsg_flags |= NLM_F_DUMP;
+    put(&m, NL80211_ATTR_SPLIT_WIPHY_DUMP, NULL, 0);
+    const int rc = ask(g.cmd, &m, on_wiphy, out);
+    close(g.cmd);
+    g.cmd = -1;
+    if (rc) fprintf(out, "GET_WIPHY: %s\n", strerror(-rc));
+    return rc ? 1 : 0;
 }
