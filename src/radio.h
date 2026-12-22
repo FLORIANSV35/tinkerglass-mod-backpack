@@ -31,9 +31,15 @@ void radio_address(int broadcast);
 /* Gives the radio back: unloads the copy, unless another Wi-Fi is using it by now. -1: the interface could not be
  * made a station again */
 int radio_close(void);
-/* From any process while no run holds the radio: gives back what a dead run left. 0, or -1 something stayed */
-int radio_recover(const char *run);
+/* From any process while no run holds the radio: gives back what an earlier run left. 0 nothing is left of it,
+ * RADIO_BUSY not yet (a run or a recovery holds the radio, or another Wi-Fi runs on the copy of the driver), -1
+ * something stayed. patient: for asking again and again: it does not wait for the lock, and another Wi-Fi must have
+ * been gone for quiet_ms, so that one switched off and on is not met halfway */
+int radio_recover(const char *run, int patient);
 /* Diagnosis: the wiphy's modes, combinations and action frame sending, read only (a driver must be loaded: the mod
  * listening, or DJI's Wi-Fi). 0, or 1 */
 int radio_phy(FILE *out);
+/* Who has the radio when it is busy, for the page: the network mod, or else DJI's Wi-Fi */
+const char *radio_holder(void);
+
 #endif

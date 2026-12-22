@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include <stdlib.h>
+#include <sys/prctl.h>
+#include <sys/wait.h>
 
 #define _GNU_SOURCE
 #include "../src/act.c"
@@ -8,6 +10,7 @@
 #include "../src/driver.c"
 #include "../src/espnow.c"
 #include "../src/msg.c"
+#include "../src/netmod.c"
 #include "../src/osd.c"
 #include "../src/owner.c"
 #include "../src/ptr.c"
@@ -284,22 +287,22 @@ static void sharing(const char *dir) {
     mkdir(run, 0755);
     mkdir(net, 0755);
     path_of(p, sizeof p, run, TG_BACKPACK_RADIO_LOCK_FILE);
-    CHECK(owner_take(run) == 0 && owner_take(run) == 0, "the lock, taken again");
+    CHECK(owner_take(run, 0) == 0 && owner_take(run, 0) == 0, "the lock, taken again");
     const int other = open(p, O_RDONLY);
     CHECK(other >= 0 && flock(other, LOCK_SH | LOCK_NB), "held: the network mod waits");
     owner_give();
     CHECK(flock(other, LOCK_SH | LOCK_NB) == 0, "given back");
-    CHECK(owner_take(run) == -1, "not while another holds it");
+    CHECK(owner_take(run, 0) == -1, "not while another holds it");
     close(other);
-    CHECK(owner_take(run) == 0, "then again");
+    CHECK(owner_take(run, 0) == 0, "then again");
     CHECK(!*file(run, TG_BACKPACK_RADIO_LOCK_FILE), "nothing changed yet");
     CHECK(owner_mark(1) == 0, "marked");
     owner_give();                               /* as a crash: the mark stays */
-    CHECK(*file(run, TG_BACKPACK_RADIO_LOCK_FILE) && owner_take(run) == 0, "the driver is still the copy");
+    CHECK(*file(run, TG_BACKPACK_RADIO_LOCK_FILE) && owner_take(run, 0) == 0, "the driver is still the copy");
     CHECK(owner_mark(0) == 0 && !*file(run, TG_BACKPACK_RADIO_LOCK_FILE), "given back: no mark");
     owner_give();
     CHECK(owner_mark(1) == -1, "not without the lock");
-    CHECK(owner_take(run) == 0 && !owner_marked(), "no mark: not the copy");
+    CHECK(owner_take(run, 0) == 0 && !owner_marked(), "no mark: not the copy");
     CHECK(owner_mark(1) == 0 && owner_marked(), "this boot's mark: the copy");
     CHECK(ftruncate(g_lock, 0) == 0 && pwrite(g_lock, "another boot\n", 13, 0) == 13, "another boot's mark");  /* in the held file */
     CHECK(!owner_marked(), "another boot's mark: not the copy");
@@ -318,17 +321,80 @@ static void sharing(const char *dir) {
     owner_record_drop(run);
     CHECK(owner_record_load(run, &back) == -1, "dropped");
 
+    CHECK(owner_left(1, 0, 0) == LEFT_ALL && owner_left(1, 0, 1) == LEFT_ALL, "nobody has the radio: all of it");
+    CHECK(owner_left(0, 1, 0) == LEFT_INTERFACE, "Network starting on the UID: its address first");
+    CHECK(owner_left(0, 1, 1) == LEFT_WAIT, "Network starting on its own address: not touched");
+    CHECK(owner_left(0, 0, 0) == LEFT_WAIT && owner_left(0, 0, 1) == LEFT_WAIT, "another Wi-Fi runs: later");
+
+    /* the lock waits for a holder that lets go, and only so long */
+    path_of(p, sizeof p, run, TG_BACKPACK_RADIO_LOCK_FILE);
+    const int holder = open(p, O_RDWR);
+    CHECK(flock(holder, LOCK_EX) == 0 && owner_take(run, 60) == -1, "still held after the wait");
+    const pid_t child = fork();
+    if (!child) { usleep(100000); _exit(0); }       /* its copy of the descriptor is the last one */
+    close(holder);
+    CHECK(owner_take(run, 5000) == 0, "let go during the wait");
+    waitpid(child, NULL, 0);
+    owner_give();
+
     path_of(state, sizeof state, net, TG_BACKPACK_RADIO_NETWORK_STATE_FILE);
-    CHECK(!owner_network(run), "no state file: no link");
+    CHECK(!netmod_active(run), "no state file: no link");
     tg_status_self(me, sizeof me);
     snprintf(text, sizeof text, "state=starting\nlink=wifi\n%s", me);
     put_file(net, TG_BACKPACK_RADIO_NETWORK_STATE_FILE, text);
-    CHECK(owner_network(run), "a link coming up, its holder alive");
+    CHECK(netmod_active(run), "a link coming up, its holder alive");
     put_file(net, TG_BACKPACK_RADIO_NETWORK_STATE_FILE, "state=up\npid=1\nstart=1\n");
-    CHECK(!owner_network(run), "what a holder long gone left");
+    CHECK(!netmod_active(run), "what a holder long gone left");
+    /* a state in a format of a later Network: its process says */
+    put_file(net, TG_BACKPACK_RADIO_NETWORK_STATE_FILE, "{\"state\":\"up\"}\n");
+    CHECK(!netmod_active(run), "names no holder, and no network process lives");
+    int ready[2], done[2];
+    CHECK(pipe(ready) == 0 && pipe(done) == 0, "pipes");
+    const pid_t dying = fork();
+    if (!dying) for (;;) pause();
+    const int watched = owner_watch(dying);
+    CHECK(watched >= 0 && !owner_ended(watched, 20), "a process that lives has not ended");
+    kill(dying, SIGKILL);
+    CHECK(owner_ended(watched, 5000), "a killed one ends, before anybody has reaped it");
+    waitpid(dying, NULL, 0);
+    CHECK(owner_watch(dying) < 0, "and then is nobody to watch");
+    close(watched);
+
+    const pid_t named = fork();
+    if (!named) {
+        char c = 0;
+        close(done[1]);
+        prctl(PR_SET_NAME, TG_NETWORK_MOD);
+        if (write(ready[1], &c, 1) == 1 && read(done[0], &c, 1) >= 0) _exit(0);
+        _exit(1);
+    }
+    char c;
+    CHECK(read(ready[0], &c, 1) == 1 && netmod_active(run), "names no holder, but a network process lives");
+
+    /* its lock */
+    path_of(p, sizeof p, net, TG_BACKPACK_RADIO_NETWORK_STATE_FILE ".lock");
+    const int theirs = open(p, O_RDWR | O_CREAT, 0644);
+    CHECK(netmod_hold(run, 0) == 0 && flock(theirs, LOCK_EX | LOCK_NB), "held: Network waits");
+    netmod_release();
+    CHECK(flock(theirs, LOCK_EX | LOCK_NB) == 0 && netmod_hold(run, 40) == -1, "Network in its up or down");
+    close(theirs);
+    CHECK(netmod_hold(run, 0) == 0, "and out of it");
+    netmod_release();
+    unlink(p);
+    CHECK(mkdir(p, 0755) == 0 && netmod_hold(run, 0) == 0, "no such lock any more: nothing to wait for");
+    rmdir(p);
+    path_of(p, sizeof p, dir, "alone");
+    mkdir(p, 0755);
+    path_of(text, sizeof text, p, "backpack");
+    CHECK(netmod_hold(text, 0) == 0 && !netmod_active(text), "no Network");
+    path_of(text, sizeof text, p, TG_NETWORK_MOD);
+    CHECK(access(text, F_OK) != 0, "and nothing created for it");
+    close(done[1]);
+    waitpid(named, NULL, 0);
+
     path_of(p, sizeof p, net, TG_BACKPACK_RADIO_NETWORK_STATE_FILE);
     unlink(p);
-    CHECK(symlink(p, p) == 0 && owner_network(run), "a state that cannot be read is not a free radio");
+    CHECK(symlink(p, p) == 0 && netmod_active(run), "a state that cannot be read is not a free radio");
     unlink(p);
 }
 
@@ -576,10 +642,17 @@ static void addressing(const char *dir) {
     addr_probe(&a, t, &bc);
     CHECK(addr_heard(&a, t + 5) == 1 && a.confirmed && !a.broadcast, "the UID answers: back to the standard way");
 
-    t += 5 + TG_BACKPACK_ADDR_RECHECK_MS;
-    addr_probe(&a, t, &bc);
+    t += 5 + TG_BACKPACK_ADDR_REFRESH_MS;
+    CHECK(addr_probe(&a, t, &bc) == 1 && bc == 0, "confirmed: an ask the way in use every refresh");
     t += TG_BACKPACK_ADDR_WAIT_MS;
-    CHECK(addr_probe(&a, t, &bc) == 0 && !a.confirmed && a.broadcast, "the UID stops answering: look again");
+    CHECK(addr_probe(&a, t, &bc) == 0 && a.confirmed && !a.broadcast, "one unanswered ask: a lost frame, same way");
+    for (int i = 1; i < TG_BACKPACK_ADDR_MISSES; i++) {
+        t += TG_BACKPACK_ADDR_REFRESH_MS;
+        CHECK(addr_probe(&a, t, &bc) == 1 && bc == 0, "the next refresh");
+        t += TG_BACKPACK_ADDR_WAIT_MS;
+        addr_probe(&a, t, &bc);
+    }
+    CHECK(!a.confirmed && a.broadcast, "the UID stops answering: look again");
 
     addr_start(&a, 1, 0);
     CHECK(addr_probe(&a, 0, &bc) == 1 && bc == 1, "a remembered way is asked first");

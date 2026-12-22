@@ -2,6 +2,7 @@
 /* backpack toggle|up|down|autostart|recenter. Up, it stays: its pid is in the state file (the menu's switch follows it), and it
  * listens to the radio's backpack over the goggles' Wi-Fi until it is stopped or the session ends, sending it the
  * head's movement while the radio's HT switch is on (ht.c). recenter: straight ahead is where the head looks now. */
+#define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -9,9 +10,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/file.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -22,6 +23,7 @@
 #include "ht.h"
 #include "msg.h"
 #include "osd.h"
+#include "owner.h"
 #include "radio.h"
 #include "ring.h"
 #include "tg_backpack_contract.h"
@@ -92,7 +94,7 @@ static void start_addr(addr_t *a, const char *file, const uint8_t uid[6], long l
 static void close_radio(void) {
     if (!radio_close()) return;
     say("could not make the Wi-Fi interface a station again");
-    if (radio_recover(g_run)) say("and could not give the Wi-Fi back: restart the goggles before another Wi-Fi");
+    if (radio_recover(g_run, 0) == -1) say("and could not give the Wi-Fi back: restart the goggles before another Wi-Fi");
 }
 
 static int from_radio(const char *key) { return config_from_radio(g_config, key); }
@@ -165,6 +167,9 @@ static void run(void) {
     long long due = 0, retry = 0, reread = 0, burst = 0;      /* due: a delayed stop of the recording */
     int ht_on = 0, ht_sw = -1;
     static addr_t addr;
+    static long long answer_until;          /* what comes before this may answer the last ask */
+    static msg_t_ last_cmd[MSG_OTHER + 1];      /* the radio's last command of each kind */
+    static int had[MSG_OTHER + 1];
     char addr_file[240];
     addr_where(addr_file, sizeof addr_file);
     ht_state_t ht_was = HT_OFF;
@@ -214,7 +219,7 @@ static void run(void) {
             if (rc == RADIO_BUSY) {
                 if (!waiting) say("the goggles' Wi-Fi is in use");
                 waiting = 1;
-                status("amber", "Wi-Fi in use", "Goggles' Wi-Fi is on");
+                status("amber", "Wi-Fi in use", radio_holder());
             } else if (rc) {
                 say("%s", err);
                 if (++failures >= TG_BACKPACK_RADIO_TRIES) say("given up: switch the mod off and on to try again");
@@ -238,12 +243,15 @@ static void run(void) {
         }
         if (!open_) { usleep(200000); continue; }
         /* the radio's backpack keeps its last VTx and head tracking packets and sends them again when asked: that
-         * is how a receiver learns the HT switch, which the radio sends only when it changes */
+         * is how a receiver learns the HT switch, which the radio sends only when it changes. Once the way is known
+         * the asks go on for that switch alone (addr.h): not without head tracking, as other receivers hear the
+         * answers too */
         int to_all;
-        if (addr_probe(&addr, now, &to_all)) {
+        if ((ht_on || !addr.confirmed) && addr_probe(&addr, now, &to_all)) {
             static const uint8_t zero = 0;
             uint8_t req[16];
             radio_send_to(req, msg_command(req, MSP_ELRS_REQU_VTX_PKT, &zero, 1), to_all);
+            answer_until = addr.until;
         }
         radio_address(addr.broadcast);      /* unconfirmed, it follows the asks */
         /* lines come in a burst, and the chip has few buffers */
@@ -256,7 +264,7 @@ static void run(void) {
             ht_switch(ht_sw = -1);
             osd_blank(&osd);
             retry = mono_ms() + TG_BACKPACK_RADIO_RETRY_MS;
-            status("amber", "Not listening", n == RADIO_BUSY ? "Goggles' Wi-Fi is on" : "The Wi-Fi was lost");
+            status("amber", "Not listening", n == RADIO_BUSY ? radio_holder() : "The Wi-Fi was lost");
             continue;
         }
         const uint8_t *body;
@@ -286,6 +294,11 @@ static void run(void) {
                 ht_switch(ht_sw = m.enabled);
                 continue;
             }
+            /* an answer to an ask is the radio's cache: a command already acted on is not done again (the channel
+             * chosen on the goggles since stays) */
+            const int cached = mono_ms() < answer_until && m.kind <= MSG_OTHER && had[m.kind] && msg_same(&m, &last_cmd[m.kind]);
+            if (m.kind <= MSG_OTHER) { last_cmd[m.kind] = m; had[m.kind] = 1; }
+            if (cached) continue;
             const int repeated = msg_same(&m, &heard) && mono_ms() - heard_at < TG_BACKPACK_RADIO_REPEAT_MS;
             heard = m;
             heard_at = mono_ms();
@@ -315,28 +328,110 @@ static void run(void) {
     }
     ht_stop();                          /* before the radio goes: it sends on it */
     if (open_) close_radio();
-    else if (radio_recover(g_run)) say("could not give the Wi-Fi back");    /* the copy another Wi-Fi had, now free */
+    else if (radio_recover(g_run, 0) == -1) say("could not give the Wi-Fi back");   /* the copy another Wi-Fi had, now free */
     osd_close(&osd);
     say("down");
 }
 
+/* The text on the picture and the files that say a run is on, of a run that could not take them back itself */
+static void clean_up(void) {
+    static osd_t osd;
+    osd_open(&osd, TG_PATH_ANALOG_DIR "/" TG_BACKPACK_ANALOG_OSD_FILE);
+    osd_close(&osd);
+    unlink(g_status);
+    unlink(g_state);
+}
+
+/* Held by a run for as long as it lives, so by nobody once it is gone. -1: another has it, after ms */
+static int run_lock(int ms) {
+    char p[240];
+    snprintf(p, sizeof p, "%s.lock", g_state);
+    const int fd = open(p, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    if (fd >= 0 && owner_flock(fd, ms) == 0) return fd;
+    if (fd >= 0) close(fd);
+    return -1;
+}
+
+/* tgd kills what is left of a session 3 s after its SIGTERM: a stopped keeper has this long for a last try */
+#define KEEPER_LAST_MS 2000
+
+/* The run's parent, the one that sees to it that the radio is given back whatever becomes of the run. It ends with
+ * the run when that left nothing, and otherwise once the driver is DJI's again. A run that was killed
+ * or crashed leaves the UID as the interface's address and the copy of the driver loaded: given back at once, before
+ * another Wi-Fi comes up on them. A run switched off while another Wi-Fi was on leaves it the copy: given back once
+ * that Wi-Fi has stopped. A run started meanwhile takes the radio as it is, and has a keeper of its own. It holds no
+ * lock while it waits. SIGTERM is for the end of the session: the run gets its own. A keeper killed too leaves the
+ * mark (owner.h), and the next `up` or `down` goes on from there */
+static void keep(pid_t worker) {
+    prctl(PR_SET_NAME, "backpack-keeper");
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_stop;
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGHUP, &sa, NULL);
+    int st = 0, rc = RADIO_BUSY, waited = 0;
+    while (waitpid(worker, &st, 0) < 0 && errno == EINTR) {}
+    const int killed = WIFSIGNALED(st);
+    if (killed) {                           /* before the radio, which takes seconds */
+        say("the run was killed (signal %d)", WTERMSIG(st));
+        const int lock = run_lock(0);
+        if (lock >= 0) { clean_up(); close(lock); }     /* else the files are a new run's already */
+    }
+    for (long long end = 0; !running() && (rc = radio_recover(g_run, !g_stop)) == RADIO_BUSY; waited = 1) {
+        if (g_stop && !end) end = mono_ms() + KEEPER_LAST_MS;
+        if (end && mono_ms() >= end) break;
+        usleep(1000u * (end ? 100 : TG_BACKPACK_RADIO_RETRY_MS));      /* a signal ends it */
+    }
+    if (rc == -1) say("could not give the Wi-Fi back");
+    else if (rc == 0 && (killed || waited)) say("the Wi-Fi is given back");
+    _exit(0);
+}
+
+/* A run that lives and is not about to end: one sent SIGKILL a moment ago still names itself in the state file */
+#define DYING_MS 300
+static int up_already(void) {
+    const pid_t pid = running();
+    if (!pid) return 0;
+    const int fd = owner_watch(pid);
+    const int ended = running() != pid || (fd >= 0 && owner_ended(fd, DYING_MS));
+    if (fd >= 0) close(fd);
+    return !ended;
+}
+
+/* 0 once a run is up: its state file is written, and Home says how it goes from there. 1: it could not start */
 static int up(void) {
-    if (running()) return 0;
+    int told[2];                        /* the run's word that it is up; closed without one, it is not */
+    if (up_already()) return 0;
     mkdir(g_run, 0755);
+    if (pipe2(told, O_CLOEXEC)) { perror("backpack: pipe"); return 1; }
     const pid_t pid = fork();
     if (pid < 0) { perror("backpack: fork"); return 1; }
-    if (pid) return 0;
+    if (pid) {
+        char c;
+        close(told[1]);
+        ssize_t k;
+        while ((k = read(told[0], &c, 1)) < 0 && errno == EINTR) {}
+        if (k == 1) return 0;
+        fprintf(stderr, "backpack: could not start in %s\n", g_run);
+        return 1;
+    }
+    close(told[0]);
     setsid();
     const int null = open("/dev/null", O_RDWR);
     if (null >= 0) { dup2(null, 0); dup2(null, 1); dup2(null, 2); if (null > 2) close(null); }
-    char lock_path[240], self[80];
-    snprintf(lock_path, sizeof lock_path, "%s.lock", g_state);
-    const int lock = open(lock_path, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
-    if (lock < 0 || flock(lock, LOCK_EX | LOCK_NB)) _exit(0);       /* another one is coming up */
+    const pid_t worker = fork();
+    if (worker > 0) { close(told[1]); keep(worker); }   /* never returns; without a keeper (fork failed) `down` still gives back */
+    signal(SIGPIPE, SIG_IGN);           /* whoever asked may be gone */
+    char self[80];
+    /* another one came up meanwhile: up all the same. One just killed lets go in a moment. Held until the end */
+    if (run_lock(1000) < 0) _exit(running() && write(told[1], "", 1) == 1 ? 0 : 1);
     unlink(g_log);
     signal(SIGUSR1, SIG_IGN);           /* a Recenter before run() handles it must not end us */
     tg_status_self(self, sizeof self);
     if (tg_status_store(g_state, self)) _exit(1);
+    if (write(told[1], "", 1) != 1) { /* nobody waits for it any more */ }
+    close(told[1]);
     run();
     unlink(g_status);
     unlink(g_state);
@@ -386,17 +481,17 @@ static int autostart(void) {
 static int down(void) {
     const pid_t pid = running();
     if (pid) {
-        kill(pid, SIGTERM);
-        for (int i = 0; i < 200 && running(); i++) usleep(50000);      /* it unloads the driver */
-        if (running()) {
+        const int fd = owner_watch(pid);
+        if (running() == pid) kill(pid, SIGTERM);
+        if (fd >= 0) owner_ended(fd, 10000);            /* it unloads the driver */
+        if (running() == pid) {
             kill(pid, SIGKILL);
-            for (int i = 0; i < 40 && running(); i++) usleep(50000);
-            static osd_t osd;
-            osd_open(&osd, TG_PATH_ANALOG_DIR "/" TG_BACKPACK_ANALOG_OSD_FILE);   /* its text would stay on the picture */
-            osd_close(&osd);
+            if (fd >= 0) owner_ended(fd, 2000);
+            clean_up();
         }
+        if (fd >= 0) close(fd);
     }
-    radio_recover(g_run);       /* what a run killed before giving the radio back left of it; nothing otherwise */
+    radio_recover(g_run, 0);    /* what a run killed before giving the radio back left of it; nothing otherwise */
     unlink(g_status);
     unlink(g_state);
     return 0;
