@@ -297,8 +297,9 @@ static int ask_within(int fd, msg_t *m, void (*got)(struct nlmsghdr *, void *), 
     for (;;) {
         struct pollfd p = { fd, POLLIN, 0 };
         if (poll(&p, 1, ms) <= 0) return -ETIMEDOUT;
-        int n = (int)recv(fd, buf, sizeof buf, 0);
-        if (n < 0) return -errno;
+        const ssize_t got_n = recv(fd, buf, sizeof buf, 0);
+        if (got_n < 0) return -errno;
+        unsigned n = (unsigned)got_n;           /* NLMSG_OK compares it with the header's unsigned length */
         for (struct nlmsghdr *h = (void *)buf; NLMSG_OK(h, n); h = NLMSG_NEXT(h, n)) {
             if (h->nlmsg_seq != m->n.nlmsg_seq) continue;
             if (h->nlmsg_type == NLMSG_ERROR) return ((struct nlmsgerr *)NLMSG_DATA(h))->error;
