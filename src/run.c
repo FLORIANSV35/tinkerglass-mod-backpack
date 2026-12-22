@@ -250,7 +250,7 @@ void run(void) {
             else if (m.kind == MSG_RECORD && from_radio("record") && analog() && act_record_wanted(&radio_rec, m.record)) {
                 if (!m.record && m.delay_s) {
                     due = now_ms() + m.delay_s * 1000LL;
-                    snprintf(said, sizeof said, "REC stops in %d s", m.delay_s);
+                    snprintf(said, sizeof said, "REC stop to Analog FPV in %d s", m.delay_s);
                 } else {
                     due = 0;
                     if (act_record(TG_PATH_ANALOG_DIR, m.record, said, sizeof said)) {
