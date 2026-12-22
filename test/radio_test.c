@@ -8,6 +8,16 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 
+#include "tg_backpack_contract.h"
+/* what the guard watches, in the test's own directory */
+#undef TG_BACKPACK_RADIO_DJI_START_DIR
+#undef TG_BACKPACK_RADIO_HOSTAPD
+#undef TG_BACKPACK_RADIO_WPA_SUPPLICANT
+static char dji_dir[200], hostapd[240], wpa_supplicant[240];
+#define TG_BACKPACK_RADIO_DJI_START_DIR dji_dir
+#define TG_BACKPACK_RADIO_HOSTAPD hostapd
+#define TG_BACKPACK_RADIO_WPA_SUPPLICANT wpa_supplicant
+
 #include "../src/espnow.c"
 #include "../src/netmod.c"
 #include "../src/owner.c"
@@ -29,6 +39,8 @@ static struct {
     int calls, die_at;                  /* the call before which the process is killed, 0 never */
     int cut_off;                        /* the driver was unloaded under a running Wi-Fi */
     int unlocked;                       /* the driver changed while Network could start */
+    int guard_blind, station_fails;     /* the guard gets no socket; so many calls that make a station fail */
+    int meets;                          /* DJI's software starts its Wi-Fi in the middle of a call of radio_receive's */
     long long now;
 } *w;
 
@@ -65,19 +77,35 @@ int wifi_driver_copy(const char *run, char *err, size_t n) {
 }
 int wifi_look(void) { return w->driver == NO_DRIVER || w->no_interface ? -1 : 0; }
 int wifi_there(void) { return !wifi_look(); }
-int wifi_up(int up) { step(); w->up = up; if (!up) w->ap = 0; return 0; }
-int wifi_running(void) { return w->up; }
+int wifi_up(int up) { step(); if (!up) w->ap = 0; __atomic_store_n(&w->up, up, __ATOMIC_RELEASE); return 0; }
+enum { NOTHING, IN_CHECK, IN_READ };
+static pthread_t main_thread;
+static void dji_starts(void);
+static void met(int in) { if (w->meets == in) { w->meets = NOTHING; dji_starts(); } }
+int wifi_running(void) { met(IN_CHECK); return __atomic_load_n(&w->up, __ATOMIC_ACQUIRE); }
 int wifi_address(uint8_t mac[6]) { memcpy(mac, w->mac, 6); return 0; }
 int wifi_set_address(const uint8_t mac[6]) { step(); if (w->up) return -1; memcpy(w->mac, mac, 6); return 0; }
-int wifi_socket(void) { return open("/dev/null", O_RDWR); }
+int wifi_socket(void) { return w->guard_blind && !pthread_equal(pthread_self(), main_thread) ? -1 : open("/dev/null", O_RDWR); }
 int wifi_families(int fd, int chip) { (void)fd; (void)chip; return w->driver == NO_DRIVER ? -1 : 0; }
-int wifi_station(int fd) { (void)fd; step(); if (w->up) return -1; w->station = 1; return 0; }
+int wifi_station(int fd) {
+    (void)fd;
+    step();
+    if (w->station_fails) { w->station_fails--; return -1; }
+    if (w->up) return -1;
+    w->station = 1;
+    return 0;
+}
 int wifi_ap(int fd) { (void)fd; step(); if (w->up) return -1; w->station = 0; return 0; }
 int wifi_ap_start(int fd, const uint8_t uid[6]) { (void)fd; (void)uid; step(); w->ap = w->up && !w->station; return w->ap ? 0 : -1; }
 void wifi_ap_stop(int fd) { (void)fd; step(); w->ap = 0; }
 int wifi_register(void) { return wifi_socket(); }
 int wifi_send(int fd, const uint8_t *f, size_t n, int ms) { (void)fd; (void)f; (void)n; (void)ms; return 0; }
-int wifi_chip_read(void *fd, uint32_t addr, uint8_t *out, int words) { (void)fd; (void)addr; memset(out, 0, 4 * (size_t)words); return 0; }
+int wifi_chip_read(void *fd, uint32_t addr, uint8_t *out, int words) {
+    (void)fd; (void)addr;
+    met(IN_READ);
+    memset(out, 0, 4 * (size_t)words);
+    return wifi_there() && w->up ? 0 : -1;
+}
 int wifi_phy(FILE *out) { (void)out; return 0; }
 
 static int marked(void) {
@@ -204,25 +232,117 @@ static void killed(void) {
     }
 }
 
-/* Another Wi-Fi starts while listening. network_first: Network says so before its hostapd; else DJI's simply runs */
-static void handing_over(int network_first) {
-    char err[160];
+static void opened(const char *path, const char *text) {
+    const int fd = open(path, text ? O_WRONLY | O_CREAT | O_TRUNC : O_RDONLY, 0644);
+    CHECK(fd >= 0 && (!text || write(fd, text, strlen(text)) > 0), path);
+    close(fd);
+}
+
+static int handed(int ms) {
+    for (; ms > 0 && !__atomic_load_n(&g_handed, __ATOMIC_ACQUIRE); ms -= 10) usleep(10000);   /* the guard's thread */
+    return __atomic_load_n(&g_handed, __ATOMIC_ACQUIRE);
+}
+
+/* Another Wi-Fi starts while listening */
+enum { NETWORK, DJI, A_DAEMON, UNWATCHED };     /* Network says so first; DJI's software too; somebody's hostapd just runs */
+static void handing_over(int who) {
+    char err[160], p[300];
     uint8_t frame[RING_FRAME];
     anew(STOCK);
-    CHECK(radio_open(THE_UID, run_dir, err, sizeof err) == 0, "listening");
-    if (network_first) network("starting");
-    else __atomic_store_n(&w->daemons, 1, __ATOMIC_RELAXED);
-    for (int i = 0; i < 500 && !__atomic_load_n(&g_handed, __ATOMIC_ACQUIRE); i++) usleep(10000);      /* the guard's thread */
-    CHECK(radio_receive(frame, 1) == RADIO_BUSY, "handed over");
-    if (network_first) __atomic_store_n(&w->daemons, 1, __ATOMIC_RELAXED);
+    if (who == UNWATCHED) CHECK(!unlink(wpa_supplicant), "one that cannot be watched");
+    CHECK(radio_open(THE_UID, run_dir, err, sizeof err) == 0 && radio_events() == (who != UNWATCHED), "listening, by events or not");
+    if (who != UNWATCHED) {
+        opened(hostapd, NULL);          /* read by somebody: no hostapd runs */
+        snprintf(p, sizeof p, "%s/hostapd.conf", dji_dir);
+        opened(p, "x");
+        CHECK(!handed(150) && listens(), "a file read or another one written: nothing is handed over");
+    }
+    if (who == NETWORK) network("starting");
+    else if (who == DJI) {
+        snprintf(p, sizeof p, "%s/" TG_BACKPACK_RADIO_DJI_START_FILE, dji_dir);
+        opened(p, "x");
+    } else {
+        __atomic_store_n(&w->daemons, 1, __ATOMIC_RELAXED);
+        if (who == A_DAEMON) opened(hostapd, NULL);
+    }
+    CHECK(handed(5000) && radio_receive(frame, 1) == RADIO_BUSY, "handed over");
+    __atomic_store_n(&w->daemons, 1, __ATOMIC_RELAXED);
     CHECK(radio_close() == 0 && w->driver == COPY && !w->cut_off && !w->ap && marked(), "the driver stays while it is in use");
-    if (network_first) CHECK(!w->up && w->station && !memcmp(w->mac, OWN, 6), "Network found the interface's own address");
+    if (who == NETWORK || who == DJI) CHECK(!w->up && w->station && !memcmp(w->mac, OWN, 6), "it found the interface's own address");
     CHECK(radio_recover(run_dir, 1) == RADIO_BUSY && w->driver == COPY, "nor is it taken while in use");
     CHECK(radio_open(THE_UID, run_dir, err, sizeof err) == RADIO_BUSY, "nor does another run take it");
     w->daemons = 0;
     network(NULL);
     w->now += TG_BACKPACK_RADIO_QUIET_MS + 1;
     CHECK(radio_recover(run_dir, 1) == 0 && as_before(STOCK) && !w->cut_off, "given back once it has stopped");
+    if (who == UNWATCHED) opened(wpa_supplicant, "x");
+}
+
+/* DJI's software says that it starts its Wi-Fi, and the guard has taken the interface down for it */
+static void dji_starts(void) {
+    char p[300];
+    snprintf(p, sizeof p, "%s/" TG_BACKPACK_RADIO_DJI_START_FILE, dji_dir);
+    opened(p, "x");
+    CHECK(handed(5000), "the guard saw it");
+    for (int ms = 5000; ms > 0 && __atomic_load_n(&w->up, __ATOMIC_ACQUIRE); ms -= 10) usleep(10000);
+}
+
+/* The guard hands the radio over while radio_receive looks at the interface, or reads the chip: what then fails is
+ * another Wi-Fi, not a lost one. And the other way round */
+static void handed_meanwhile(void) {
+    char err[160];
+    uint8_t frame[RING_FRAME];
+    for (int in = IN_CHECK; in <= IN_READ; in++) {
+        anew(STOCK);
+        CHECK(radio_open(THE_UID, run_dir, err, sizeof err) == 0, "listening");
+        w->now += 2 * CHECK_MS;
+        CHECK(radio_receive(frame, 1) == 0, "nothing heard");
+        w->now += 2 * CHECK_MS;
+        w->meets = in;
+        CHECK(radio_receive(frame, 1) == RADIO_BUSY && !w->meets, in == IN_READ ? "in a read: another Wi-Fi" : "in the check: another Wi-Fi");
+        CHECK(radio_close() == 0 && !w->up && w->station && !memcmp(w->mac, OWN, 6), "ready for it");
+        w->now += TG_BACKPACK_RADIO_QUIET_MS + 1;
+        CHECK(radio_recover(run_dir, 1) == 0 && as_before(STOCK), "and given back");
+    }
+    anew(STOCK);
+    CHECK(radio_open(THE_UID, run_dir, err, sizeof err) == 0, "listening");
+    w->now += 2 * CHECK_MS;
+    w->up = 0;
+    CHECK(radio_receive(frame, 1) == -1, "nobody's start: the Wi-Fi was lost");
+    CHECK(radio_close() == 0 && as_before(STOCK), "given back all the same");
+}
+
+/* What the guard could not do of a handover, radio_close does */
+static void half_handed(void) {
+    char err[160], p[300];
+    snprintf(p, sizeof p, "%s/" TG_BACKPACK_RADIO_DJI_START_FILE, dji_dir);
+    for (int blind = 0; blind <= 1; blind++) {
+        anew(STOCK);
+        w->guard_blind = blind;
+        CHECK(radio_open(THE_UID, run_dir, err, sizeof err) == 0 && listens(), "listening");
+        w->station_fails = !blind;
+        opened(p, "x");
+        CHECK(handed(5000), "handed over");
+        if (blind) CHECK(listens(), "but without a socket nothing was done");
+        CHECK(radio_close() == 0 && w->driver == COPY && marked(), "the copy stays");
+        CHECK(!w->up && !w->ap && w->station && !memcmp(w->mac, OWN, 6), blind ? "no socket: done by radio_close" : "a call failed: done again");
+        w->now += TG_BACKPACK_RADIO_QUIET_MS + 1;
+        CHECK(radio_recover(run_dir, 1) == 0 && as_before(STOCK), "and given back");
+    }
+}
+
+/* DJI's software begins, and no daemon comes: not taken back at once, then as after any other Wi-Fi */
+static void dji_gives_up(void) {
+    char err[160], p[300];
+    anew(STOCK);
+    CHECK(radio_open(THE_UID, run_dir, err, sizeof err) == 0, "listening");
+    snprintf(p, sizeof p, "%s/" TG_BACKPACK_RADIO_DJI_START_FILE, dji_dir);
+    opened(p, "x");
+    CHECK(handed(5000) && radio_close() == 0 && w->driver == COPY, "handed over");
+    CHECK(radio_open(THE_UID, run_dir, err, sizeof err) == RADIO_BUSY, "not taken from under a start");
+    w->now += TG_BACKPACK_RADIO_QUIET_MS + 1;
+    CHECK(radio_open(THE_UID, run_dir, err, sizeof err) == 0 && listens(), "then it is");
+    CHECK(radio_close() == 0 && as_before(STOCK), "and given back");
 }
 
 /* A run was killed while listening and Network starts at once, before its hostapd: the interface's address first */
@@ -244,13 +364,25 @@ int main(int argc, char **argv) {
     snprintf(net_dir, sizeof net_dir, "%s/" TG_NETWORK_MOD, argv[1]);
     mkdir(run_dir, 0755);
     mkdir(net_dir, 0755);
+    snprintf(dji_dir, sizeof dji_dir, "%s/wifi", argv[1]);
+    snprintf(hostapd, sizeof hostapd, "%s/hostapd", argv[1]);
+    snprintf(wpa_supplicant, sizeof wpa_supplicant, "%s/wpa_supplicant", argv[1]);
+    mkdir(dji_dir, 0755);
+    opened(hostapd, "x");
+    opened(wpa_supplicant, "x");
+    main_thread = pthread_self();
     w = mmap(NULL, sizeof *w, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     if (w == MAP_FAILED) return 2;
     whole();
     refusals();
     killed();
-    handing_over(1);
-    handing_over(0);
+    handing_over(NETWORK);
+    handing_over(DJI);
+    handing_over(A_DAEMON);
+    handing_over(UNWATCHED);
+    handed_meanwhile();
+    half_handed();
+    dji_gives_up();
     killed_then_network();
     return failed;
 }

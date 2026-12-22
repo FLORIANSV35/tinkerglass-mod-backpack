@@ -157,7 +157,7 @@ void run(void) {
                 failures = 0;
                 waiting = 0;
                 start_addr(&addr, addr_file, uid, now);
-                say("listening on channel 1");
+                say("listening on channel 1; another Wi-Fi is noticed %s", radio_events() ? "by events" : "by looking for it");
                 listening(said, ht_sw);
             }
         }
