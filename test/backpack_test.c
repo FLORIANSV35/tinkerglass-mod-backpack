@@ -111,6 +111,9 @@ static void espnow(void) {
     size_t size;
     CHECK(espnow_body(f, n, uid, &body, &size) && size == len && !memcmp(body, msg, len), "the message in a frame");
     CHECK(!espnow_body(f, n, other, &body, &size), "another sender");
+    memset(f + 4, 0xff, 6);                                 /* the radio's backpack sends to the UID, a race timer may not */
+    CHECK(!espnow_body(f, n, uid, &body, &size), "to everyone, from the UID: only a bind packet goes so");
+    memcpy(f + 4, uid, 6);
     for (size_t cut = 0; cut < n; cut++) {                  /* exactly sized: the sanitiser sees a read past it */
         uint8_t *part = malloc(cut ? cut : 1);
         memcpy(part, f, cut);
@@ -295,6 +298,24 @@ static void sharing(const char *dir) {
     CHECK(owner_mark(0) == 0 && !*file(run, TG_BACKPACK_RADIO_LOCK_FILE), "given back: no mark");
     owner_give();
     CHECK(owner_mark(1) == -1, "not without the lock");
+    CHECK(owner_take(run) == 0 && !owner_marked(), "no mark: not the copy");
+    CHECK(owner_mark(1) == 0 && owner_marked(), "this boot's mark: the copy");
+    CHECK(ftruncate(g_lock, 0) == 0 && pwrite(g_lock, "another boot\n", 13, 0) == 13, "another boot's mark");  /* in the held file */
+    CHECK(!owner_marked(), "another boot's mark: not the copy");
+    owner_mark(0);
+    owner_give();
+
+    /* what giving the radio back needs, beside the lock */
+    owner_record_t r = { .stock = 0, .has_mac = 1, .mac = { 0x40, 0x11, 0x22, 0x33, 0x44, 0x5f } }, back;
+    CHECK(owner_record_save(run, &r) == 0 && owner_record_load(run, &back) == 0, "kept");
+    CHECK(back.stock == 0 && back.has_mac && !memcmp(back.mac, r.mac, 6), "as it was");
+    r.has_mac = 0;
+    r.stock = 1;
+    CHECK(owner_record_save(run, &r) == 0 && owner_record_load(run, &back) == 0 && back.stock == 1 && !back.has_mac, "no address yet");
+    put_file(run, TG_BACKPACK_RADIO_RESTORE_FILE, "boot=another\nstock=0\nmac=401122334455\n");
+    CHECK(owner_record_load(run, &back) == -1 && back.stock == 1 && !back.has_mac, "another boot's: nothing known");
+    owner_record_drop(run);
+    CHECK(owner_record_load(run, &back) == -1, "dropped");
 
     path_of(state, sizeof state, net, TG_BACKPACK_RADIO_NETWORK_STATE_FILE);
     CHECK(!owner_network(run), "no state file: no link");
@@ -482,6 +503,7 @@ static void head_tracking(void) {
     CHECK(n == 10 && feed(&s, p, n, &m) == 1 && m.function == MSP_ELRS_REQU_VTX_PKT, "the ask for the cached state");
 
     /* in a frame from the UID to the UID, read back by the receiving side */
+    static const uint8_t everyone[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
     uint8_t f[RING_FRAME];
     const size_t len = espnow_frame(f, sizeof f, UID_TEST, UID_TEST, v[1].want, 15);
     const uint8_t *body;
@@ -489,9 +511,9 @@ static void head_tracking(void) {
     CHECK(len == 32 + 7 + 15 && espnow_body(f, len, UID_TEST, &body, &size) && size == 15 && !memcmp(body, v[1].want, 15), "an ESP-NOW frame");
     CHECK(!memcmp(f + 4, UID_TEST, 6), "to the UID: an ESP8285 backpack hears only its peer");
     CHECK(!memcmp(f + 16, UID_TEST, 6), "the BSSID is the UID: cfg80211 lets it out of our AP");
-    static const uint8_t everyone[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
-    CHECK(espnow_frame(f, sizeof f, everyone, UID_TEST, v[1].want, 15) && !espnow_body(f, len, UID_TEST, &body, &size), "to everyone: not taken");
-    CHECK(espnow_frame(f, 40, UID_TEST, UID_TEST, v[1].want, 15) == 0, "too small a buffer: nothing");
+    CHECK(espnow_frame(f, sizeof f, everyone, UID_TEST, v[1].want, 15) == len && !memcmp(f + 4, everyone, 6) && !memcmp(f + 16, UID_TEST, 6),
+          "the same to everyone, for a radio that takes nothing else");
+    CHECK(espnow_frame(f, 40, everyone, UID_TEST, v[1].want, 15) == 0, "too small a buffer: nothing");
 }
 
 /* Settings from before the Analog FPV choice: tinkerglass writes only the keys a save names, so "analog" is absent */

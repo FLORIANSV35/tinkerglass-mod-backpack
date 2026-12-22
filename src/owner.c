@@ -3,6 +3,7 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 #include <sys/file.h>
 #include <unistd.h>
 
@@ -36,6 +37,66 @@ int owner_mark(int changed) {
     if (!changed) return 0;
     const size_t n = boot_id(id, sizeof id);
     return n && pwrite(g_lock, id, n, 0) == (ssize_t)n ? 0 : -1;
+}
+
+int owner_marked(void) {
+    char id[64], text[64];
+    if (g_lock < 0) return 0;
+    const ssize_t k = pread(g_lock, text, sizeof text - 1, 0);
+    text[k > 0 ? k : 0] = 0;
+    return boot_id(id, sizeof id) && !strcmp(text, id);
+}
+
+static void record_path(const char *run, char *p, size_t n) { snprintf(p, n, "%s/" TG_BACKPACK_RADIO_RESTORE_FILE, run); }
+
+int owner_record_save(const char *run, const owner_record_t *r) {
+    char p[256], tmp[264], id[64], text[160];
+    if (!boot_id(id, sizeof id)) return -1;
+    id[strcspn(id, "\n")] = 0;
+    int n = snprintf(text, sizeof text, "boot=%s\nstock=%d\n", id, r->stock ? 1 : 0);
+    if (r->has_mac)
+        snprintf(text + n, sizeof text - (size_t)n, "mac=%02x%02x%02x%02x%02x%02x\n", r->mac[0], r->mac[1], r->mac[2], r->mac[3],
+                 r->mac[4], r->mac[5]);
+    record_path(run, p, sizeof p);
+    snprintf(tmp, sizeof tmp, "%s.tmp", p);
+    const int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return -1;
+    const size_t len = strlen(text);
+    const int ok = write(fd, text, len) == (ssize_t)len && fsync(fd) == 0;
+    close(fd);
+    if (!ok || rename(tmp, p)) { unlink(tmp); return -1; }
+    return 0;
+}
+
+int owner_record_load(const char *run, owner_record_t *r) {
+    char p[256], text[200], id[64];
+    memset(r, 0, sizeof *r);
+    r->stock = 1;                               /* not known: DJI's driver goes back, which harms nothing */
+    record_path(run, p, sizeof p);
+    const int fd = open(p, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    const ssize_t k = read(fd, text, sizeof text - 1);
+    close(fd);
+    text[k > 0 ? k : 0] = 0;
+    boot_id(id, sizeof id);
+    const char *b = strstr(text, "boot="), *s = strstr(text, "stock="), *m = strstr(text, "mac=");
+    const size_t idn = strcspn(id, "\n");
+    if (!b || !*id || strncmp(b + 5, id, idn) || b[5 + idn] != '\n') return -1;     /* another boot's */
+    if (s) r->stock = s[6] == '1';
+    if (m) {
+        unsigned v[6];
+        if (sscanf(m + 4, "%2x%2x%2x%2x%2x%2x", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) == 6) {
+            for (int i = 0; i < 6; i++) r->mac[i] = (uint8_t)v[i];
+            r->has_mac = 1;
+        }
+    }
+    return 0;
+}
+
+void owner_record_drop(const char *run) {
+    char p[256];
+    record_path(run, p, sizeof p);
+    unlink(p);
 }
 
 void owner_give(void) {

@@ -4,6 +4,7 @@
 #define BACKPACK_RADIO_H
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #define RADIO_BUSY (-2)         /* DJI's or the network mod's Wi-Fi holds the radio */
 
@@ -23,4 +24,9 @@ int radio_send(const uint8_t *msp, size_t n);
 /* Gives the radio back: unloads the copy, unless another Wi-Fi is using it by now. -1: the interface could not be
  * made a station again */
 int radio_close(void);
+/* From any process while no run holds the radio: gives back what a dead run left. 0, or -1 something stayed */
+int radio_recover(const char *run);
+/* Diagnosis: the wiphy's modes, combinations and action frame sending, read only (a driver must be loaded: the mod
+ * listening, or DJI's Wi-Fi). 0, or 1 */
+int radio_phy(FILE *out);
 #endif
