@@ -16,6 +16,13 @@
 /* words of the chip's memory at addr into out: 0, or -1 */
 typedef int (*ring_read_t)(void *ctx, uint32_t addr, uint8_t *out, int words);
 
+/* What became of uid's frames. The gaps in their sequence numbers count what never came, on the air or here, and also
+ * what uid sent to somebody else: missed is the most that can have been lost */
+typedef struct { unsigned heard, missed, late; } ring_count_t;
+
+/* Rounds until every buffer has been looked at: a frame may be found that late, in one that was not known to be used */
+#define RING_SWEEP (RING_SLOTS / TG_BACKPACK_RING_SWEEP + 1)
+
 typedef struct {
     ring_read_t read;
     void *ctx;
@@ -25,12 +32,16 @@ typedef struct {
     int at_recent, cold;
     uint8_t queue[RING_QUEUE][RING_FRAME];
     int queued, taken;
+    int last;                           /* the 802.11 sequence number of the newest frame given out */
+    int rounds;                         /* since then, up to RING_SWEEP */
+    ring_count_t count;
 } ring_t;
 
 /* Takes what already lies there as seen: it may be from long ago. 0, or -1 when the chip cannot be read */
 int ring_open(ring_t *r, const uint8_t uid[6], ring_read_t read, void *ctx);
 
 /* A new frame from uid into frame (RING_FRAME bytes): its length, 0 none this round, -1 the chip cannot be read.
- * Those found in the same round come in the order they were sent */
+ * Those found in the same round come in the order they were sent, and one found after a newer one was given out is
+ * dropped: a state the radio has changed since, or a text it has cleared */
 int ring_next(ring_t *r, uint8_t *frame);
 #endif

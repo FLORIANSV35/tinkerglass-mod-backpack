@@ -56,24 +56,21 @@
     "hub_retry_ms": 1000
   },
   "backpack_addr": {
-    "$comment": "Which way frames reach the radio's backpack (src/addr.c): to the UID, as every ExpressLRS backpack sends, or to everyone, which some TX backpacks need. An ask for the radio's cached state (MSP_ELRS_REQU_VTX_PKT) answered within wait_ms says its way works. Unanswered, asks alternate the two ways every probe_ms, at most probes of them, as a VRx asks for its first seconds; they start again when the radio's HT switch goes on. Once one is answered, it asks that way every refresh_ms while the head tracking setting is on (not something an ExpressLRS receiver does, see src/addr.h): the answer carries the radio's HT state again, so a change whose frame was lost is caught up within refresh_ms (the radio sends it only when it changes); misses unanswered asks in a row mean that way stopped working. While frames go to everyone, every recheck_ms one ask to the UID moves back to it when it works. The way that worked is kept for the UID in file, in the mod's data directory.",
+    "$comment": "Which way frames reach the radio's backpack (src/addr.c): to the UID, as every ExpressLRS backpack sends, or to everyone, which some TX backpacks need. An ask for the radio's cached state (MSP_ELRS_REQU_VTX_PKT) answered within wait_ms says its way works. Asks go out every probe_ms, as a VRx's do, two to the UID and then one to everyone, until one is answered and at most probes of them: when the mod starts listening, and again when the radio's HT switch or the head tracking setting goes on. The way that worked is kept for the UID in file, in the mod's data directory.",
     "wait_ms": 300,
     "probe_ms": 1000,
     "probes": 10,
-    "recheck_ms": 60000,
-    "refresh_ms": 2000,
-    "misses": 3,
     "file": "addressing"
   },
   "backpack_ring": {
-    "$comment": "The chip's receive buffers in its memory (src/ring.c), found by reading it on firmware 1.0.1600. Each bank holds bank_buffers of buffer_size bytes from bank_first on; extra_buffers lie past the banks. A frame's 802.11 header lands frame_offset into its buffer. first_buffers: those seen in use, read every round; sweep: how many of the others each round. Nothing outside these is read: a read past the chip's memory crashes its firmware.",
+    "$comment": "The chip's receive buffers in its memory (src/ring.c), found by reading it on firmware 1.0.1600. Each bank holds bank_buffers of buffer_size bytes from bank_first on; extra_buffers lie past the banks. A frame's 802.11 header lands frame_offset into its buffer. first_buffers: those seen in use, read every round (the first of them only while the goggles also send); sweep: how many of the others each round. Nothing outside these is read: a read past the chip's memory crashes its firmware.",
     "banks": ["0x40300000", "0x40310000", "0x40320000", "0x40330000"],
     "bank_first": 8,
     "bank_buffers": 39,
     "buffer_size": 1672,
     "frame_offset": 72,
     "extra_buffers": ["0x403484d0", "0x40348b58", "0x403491e0", "0x40349868"],
-    "first_buffers": ["0x403013a0", "0x40301a28", "0x403020b0", "0x40302738", "0x403484d0", "0x40348b58", "0x403491e0", "0x40349868"],
+    "first_buffers": ["0x40300d18", "0x403013a0", "0x40301a28", "0x403020b0", "0x40302738", "0x403484d0", "0x40348b58", "0x403491e0", "0x40349868"],
     "sweep": 4
   },
   "backpack_osd": {

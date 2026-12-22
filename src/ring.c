@@ -64,9 +64,25 @@ static int look(ring_t *r, int s) {
 }
 
 /* 802.11's sequence number: 12 bits that wrap */
-static int sent_before(const uint8_t *a, const uint8_t *b) {
-    const int d = ((a[22] | a[23] << 8) >> 4) - ((b[22] | b[23] << 8) >> 4);
-    return (d & 0xfff) > 0x800;
+static int sequence(const uint8_t *f) { return (f[22] | f[23] << 8) >> 4; }
+static int sent_before(const uint8_t *a, const uint8_t *b) { return ((sequence(a) - sequence(b)) & 0xfff) > 0x800; }
+
+/* 1: older than one given out already. Only as far back as a buffer can lie unread, and by no more than the radio
+ * sends in that time: a radio that was switched off and on starts its numbers anywhere */
+#define NEAR 64
+static int counted_late(ring_t *r, const uint8_t *f) {
+    const int d = (sequence(f) - r->last) & 0xfff;
+    const int known = r->count.heard && r->rounds < RING_SWEEP;
+    if (known && d > 0x1000 - NEAR) {
+        r->count.late++;
+        if (r->count.missed) r->count.missed--;             /* it was counted as such when the newer one came */
+        return 1;
+    }
+    if (r->count.heard && d > 1 && d < NEAR) r->count.missed += (unsigned)d - 1;
+    r->count.heard++;
+    r->last = sequence(f);
+    r->rounds = 0;
+    return 0;
 }
 
 /* The buffers are read in their own order; a clear must not come after the text that follows it */
@@ -98,6 +114,7 @@ int ring_open(ring_t *r, const uint8_t uid[6], ring_read_t read, void *ctx) {
 int ring_next(ring_t *r, uint8_t *frame) {
     if (r->taken == r->queued) {
         r->taken = r->queued = 0;
+        if (r->rounds < RING_SWEEP) r->rounds++;
         for (int s = 0; s < RING_SLOTS; s++)
             if (r->slot[s].hot && look(r, s)) return -1;
         for (int done = 0, tried = 0; done < TG_BACKPACK_RING_SWEEP && tried < RING_SLOTS; tried++) {
@@ -109,7 +126,11 @@ int ring_next(ring_t *r, uint8_t *frame) {
         }
         in_order(r);
     }
-    if (r->taken == r->queued) return 0;
-    memcpy(frame, r->queue[r->taken++], RING_FRAME);
-    return RING_FRAME;
+    while (r->taken < r->queued) {
+        const uint8_t *f = r->queue[r->taken++];
+        if (counted_late(r, f)) continue;
+        memcpy(frame, f, RING_FRAME);
+        return RING_FRAME;
+    }
+    return 0;
 }

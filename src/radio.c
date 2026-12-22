@@ -347,4 +347,6 @@ int radio_recover(const char *run, int patient) {
     return rc;
 }
 
+ring_count_t radio_count(void) { return g.ring.count; }
+
 int radio_phy(FILE *out) { return wifi_phy(out); }

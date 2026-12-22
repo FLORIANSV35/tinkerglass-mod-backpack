@@ -6,6 +6,8 @@
 #include <stdint.h>
 #include <stdio.h>
 
+#include "ring.h"
+
 #define RADIO_BUSY (-2)         /* DJI's or the network mod's Wi-Fi holds the radio */
 
 /* run: the mod's run directory, for the driver copy. 0 listening, RADIO_BUSY, or -1 with the reason in err */
@@ -27,6 +29,9 @@ int radio_send_to(const uint8_t *msp, size_t n, int broadcast);
 
 /* The way radio_send goes from now: to everyone (1) or to the UID (0, the default) */
 void radio_address(int broadcast);
+
+/* The radio's frames since radio_open; also after radio_close */
+ring_count_t radio_count(void);
 
 /* Gives the radio back: unloads the copy, unless another Wi-Fi is using it by now. -1: the interface could not be
  * made a station again */
