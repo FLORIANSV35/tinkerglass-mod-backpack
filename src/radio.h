@@ -13,6 +13,10 @@
 /* run: the mod's run directory, for the driver copy. 0 listening, RADIO_BUSY, or -1 with the reason in err */
 int radio_open(const uint8_t uid[6], const char *run, char *err, size_t n);
 
+/* fn is called by each radio_open that is about to change something, before it does; not when the radio is busy. Unless
+ * it returns 0 nothing is changed and the opening fails */
+void radio_before_change(int (*fn)(void));
+
 /* 1: another Wi-Fi that starts is noticed by events; 0: it is looked for every guard_ms, as not all can be watched */
 int radio_events(void);
 

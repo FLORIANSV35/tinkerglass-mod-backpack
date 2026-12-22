@@ -5,6 +5,8 @@
 #define TG_BACKPACK_STATE_FILE "backpack.state"
 #define TG_BACKPACK_LOG_FILE "backpack.log"
 #define TG_BACKPACK_LOG_MAX_BYTES 65536
+#define TG_BACKPACK_LAST_STATE_FILE "last-state"
+#define TG_BACKPACK_STARTING_FILE "starting"
 
 #define TG_BACKPACK_RADIO_LOCK_FILE "radio.lock"
 #define TG_BACKPACK_RADIO_RESTORE_FILE "radio.restore"

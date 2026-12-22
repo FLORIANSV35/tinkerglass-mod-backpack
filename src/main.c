@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-/* backpack toggle|up|down|autostart|recenter. Up, it stays: its pid is in the state file (the menu's switch follows it), and it
- * listens to the radio's backpack over the goggles' Wi-Fi until it is stopped or the session ends, sending it the
- * head's movement while the radio's HT switch is on (ht.c). recenter: straight ahead is where the head looks now. */
+/* backpack toggle|up|down|autostart|recenter. Up, it stays: its pid is in the state file (the menu's switch follows
+ * it), and it listens to the radio's backpack over the goggles' Wi-Fi until it is stopped or the session ends, sending
+ * it the head's movement while the radio's HT switch is on (ht.c). recenter: straight ahead is where the head looks
+ * now. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -15,6 +16,7 @@
 #include "config.h"
 #include "owner.h"
 #include "radio.h"
+#include "remember.h"
 #include "tg_status.h"
 
 /* A run that lives and is not about to end: one sent SIGKILL a moment ago still names itself in the state file */
@@ -86,40 +88,30 @@ static int down(void) {
     return 0;
 }
 
-/* Switched off by hand: not started again by itself before the next power-on. run/ is on flash and outlives a power
- * cycle, so the mark holds the boot's id. The SIGTERM of a UI reload leaves no mark, so the mod comes back after it */
-static void off_path(char *out, size_t n) { snprintf(out, n, "%s/switched-off", g_run); }
-
-static void off_mark(int off) {
-    char path[224], id[64];
-    off_path(path, sizeof path);
-    if (!off) { unlink(path); return; }
-    if (!owner_boot_id(id, sizeof id)) return;
+/* The last start never came to listen: one that takes the goggles down must not do so at every power-on. Home says so
+ * until the next start or `down`; without a pid, as nobody runs who could stand for it */
+static void not_again(void) {
     mkdir(g_run, 0755);
-    if (tg_status_store(path, id)) fprintf(stderr, "backpack: cannot write %s\n", path);
+    say("not started: the last start failed. Switch the mod on to try again");
+    tg_status_store(g_status, "tone=amber\nvalue=Not started\ndetail=Last start failed, switch it on\n");
 }
 
-static int off_marked(void) {
-    char path[224], id[64], was[64];
-    off_path(path, sizeof path);
-    const int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return 0;
-    const ssize_t k = read(fd, was, sizeof was - 1);
-    close(fd);
-    was[k > 0 ? k : 0] = 0;
-    return owner_boot_id(id, sizeof id) && !strcmp(id, was);
-}
-
-/* A start as any other: whatever the last run or another Wi-Fi left is up()'s, the run's and its keeper's business */
+/* At power-on, and after a reload of the UI: as the pilot left it. A start as any other: whatever the last run or
+ * another Wi-Fi left is up()'s, the run's and its keeper's business */
 static int autostart(void) {
-    char v[8];
-    config_get(g_config, "start_at_power_on", "0", v, sizeof v);     /* config_on's default is on; this one's is off */
-    return strcmp(v, "1") || off_marked() ? 0 : up();
+    char old[8];
+    config_get(g_config, LAST_STATE_WAS, "", old, sizeof old);
+    if (!last_state_on(g_data, old) || up_already()) return 0;
+    if (starting_marked(g_data)) { not_again(); return 0; }
+    const int rc = up();
+    if (rc && !running()) starting_mark(g_data, 1);
+    return rc;
 }
 
+/* The pilot's hand, the only one that changes what is remembered: `up` and `down`, a signal, a crash do not */
 static int toggle(void) {
-    const int off = running() != 0;
-    off_mark(off);
+    const int off = up_already();           /* as `up` sees it: a run that is just dying is not on */
+    if (last_state_save(g_data, !off)) fprintf(stderr, "backpack: cannot write in %s\n", g_data);
     return off ? down() : up();
 }
 

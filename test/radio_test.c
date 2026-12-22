@@ -178,8 +178,27 @@ static void whole(void) {
     }
 }
 
+/* What is called before each opening that changes something: how often, and whether the Wi-Fi was as it was */
+static int told, told_late, told_no;
+static int before(void) {
+    told++;
+    if (w->calls || !as_before(w->driver)) told_late = 1;
+    return told_no;
+}
+
 static void refusals(void) {
     char err[160] = "";
+    radio_before_change(before);
+    anew(STOCK);
+    CHECK(radio_open(THE_UID, run_dir, err, sizeof err) == 0 && told == 1 && !told_late, "told once, before anything changes");
+    radio_close();
+    anew(STOCK);
+    w->daemons = 1;
+    CHECK(radio_open(THE_UID, run_dir, err, sizeof err) == RADIO_BUSY && told == 1, "a radio in use: not told");
+    anew(STOCK);
+    told_no = 1;
+    CHECK(radio_open(THE_UID, run_dir, err, sizeof err) == -1 && told == 2 && w->calls == 0 && as_before(STOCK), "it says no: not touched");
+    radio_before_change(NULL);
     anew(STOCK);
     w->other_firmware = 1;
     CHECK(radio_open(THE_UID, run_dir, err, sizeof err) == -1 && w->calls == 0, "another firmware's driver: not touched");
