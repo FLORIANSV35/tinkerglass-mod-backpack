@@ -4,8 +4,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
-#include <string.h>
 #include <stdlib.h>
+#include <string.h>
 #include <poll.h>
 #include <sys/file.h>
 #include <sys/syscall.h>
@@ -131,22 +131,34 @@ int owner_ended(int pidfd, int ms) {
     return poll(&p, 1, ms) > 0;
 }
 
+/* The process has one of the names, once an execve it is inside of is done: the kernel keeps the open of its environ
+ * waiting until then (cred_guard_mutex), and no longer */
+static int is_one(const char *pid, const char *const *names) {
+    char path[64], name[32] = { 0 };
+    snprintf(path, sizeof path, "/proc/%.20s/environ", pid);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) close(fd);
+    snprintf(path, sizeof path, "/proc/%.20s/comm", pid);
+    fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    const ssize_t k = read(fd, name, sizeof name - 1);
+    close(fd);
+    name[k > 0 ? k : 0] = 0;
+    name[strcspn(name, "\n")] = 0;
+    for (; *names; names++) if (!strcmp(name, *names)) return 1;
+    return 0;
+}
+
+/* From the last of /proc's, which lists them by number: one just started is among them, and is found in 2 ms where all
+ * of them take 20. It has the radio in 80 */
 int owner_process(const char *const *names) {
-    DIR *d = opendir("/proc");
-    if (!d) return 0;
-    int found = 0;
-    for (struct dirent *e; !found && (e = readdir(d)); ) {
-        if (!isdigit((unsigned char)e->d_name[0])) continue;
-        char path[280], name[32] = { 0 };
-        snprintf(path, sizeof path, "/proc/%s/comm", e->d_name);
-        const int fd = open(path, O_RDONLY | O_CLOEXEC);
-        if (fd < 0) continue;
-        const ssize_t k = read(fd, name, sizeof name - 1);
-        close(fd);
-        name[k > 0 ? k : 0] = 0;
-        name[strcspn(name, "\n")] = 0;
-        for (const char *const *n = names; !found && *n; n++) found = !strcmp(name, *n);
+    struct dirent **all = NULL;
+    int found = 0, n = scandir("/proc", &all, NULL, NULL);
+    while (n > 0) {
+        n--;
+        if (!found && isdigit((unsigned char)all[n]->d_name[0])) found = is_one(all[n]->d_name, names);
+        free(all[n]);
     }
-    closedir(d);
+    free(all);
     return found;
 }

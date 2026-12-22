@@ -15,7 +15,14 @@
  *  - a state file that cannot be opened: it counts as a link;
  *  - another lock, or none: holding this one stops nobody, and a start at the same moment is met by the guard alone;
  *  - the lock held for longer than the wait: the radio is Network's. The kernel drops an flock with its holder, so a
- *    lock that stays held has a living owner. */
+ *    lock that stays held has a living owner.
+ *
+ * That a Network starts is noticed as it happens (inotify, radio.c). That it has stopped is not yet: the run asks again
+ * every retry_ms and the keeper too, and either takes the radio only after quiet_ms with nobody holding it
+ * (contract.json). Asking is slower, never wrong: both look again under the locks before they change anything. The
+ * events for it exist and are the next step: the end of the process that holds the link, hostapd or wpa_supplicant (a
+ * pidfd, as owner_watch), and Network's state file going away (inotify). quiet_ms is another matter: DJI's Wi-Fi does
+ * not say whether it is off or about to start again. */
 #ifndef BACKPACK_NETMOD_H
 #define BACKPACK_NETMOD_H
 #include <stddef.h>

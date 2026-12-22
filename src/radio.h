@@ -13,6 +13,9 @@
 /* run: the mod's run directory, for the driver copy. 0 listening, RADIO_BUSY, or -1 with the reason in err */
 int radio_open(const uint8_t uid[6], const char *run, char *err, size_t n);
 
+/* 1: another Wi-Fi that starts is noticed by events; 0: it is looked for every guard_ms, as not all can be watched */
+int radio_events(void);
+
 /* From a signal handler, for good: a radio_open in progress stops waiting and fails */
 void radio_cancel(void);
 

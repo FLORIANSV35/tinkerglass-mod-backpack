@@ -43,7 +43,8 @@ typedef enum {
 } owner_left_t;
 owner_left_t owner_left(int free_now, int network_coming, int own_address);
 
-/* A process with one of these names (NULL ends them) lives */
+/* A process with one of these names (NULL ends them) lives. One that is just becoming it is waited for: the file it
+ * runs is opened, which inotify tells, before the process has the name */
 int owner_process(const char *const *names);
 
 /* Waits at most ms for the process to end: 1 it has (its locks are free then), 0 it lives. A process that was just

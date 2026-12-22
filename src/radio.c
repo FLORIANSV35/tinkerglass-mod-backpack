@@ -2,10 +2,11 @@
 /* Who has the goggles' Wi-Fi and when it changes hands; the hands themselves are wifi.c. DJI's driver, from a copy that
  * does not log: at its level it writes three kernel lines for each command, the goggles keep the kernel log on flash,
  * and listening is hundreds of commands a second. The interface takes the UID as its MAC, so the chip acknowledges the
- * radio's frames, and becomes a hidden access point on channel 1, which holds the channel and is the one kind of interface cfg80211
- * lets send ESP-NOW (vendor action frames: only from an AP whose address is the frame's BSSID). Nobody can join it:
- * it announces WPA2 and nothing runs the handshake. No received frame reaches Linux that way: they are read from the
- * chip's memory (ring.c), with the driver's factory command that reads a register, which takes any address. */
+ * radio's frames, and becomes a hidden access point on channel 1, which holds the channel and is the one kind of
+ * interface cfg80211 lets send ESP-NOW (vendor action frames: only from an AP whose address is the frame's BSSID).
+ * Nobody can join it: it announces WPA2 and nothing runs the handshake. No received frame reaches Linux that way: they
+ * are read from the chip's memory (ring.c), with the driver's factory command that reads a register, which takes any
+ * address. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <poll.h>
@@ -13,6 +14,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/eventfd.h>
 #include <sys/inotify.h>
 #include <unistd.h>
 
@@ -177,7 +179,8 @@ static int listen_up(const uint8_t uid[6], char *err, size_t n) {
 /* How long a start or a stop waits for a recovery under way in another process: unloading and loading the driver */
 #define RECOVERY_WAIT_MS 5000
 
-static int g_handed;                    /* handed over, once a listening */
+static int g_handed;                    /* another Wi-Fi has the radio, or is about to: this listening is over */
+static int g_ready;                     /* and what it needs of the interface is done */
 static volatile int g_guard_stop;
 static pthread_t g_guard;
 static int g_guarding;
@@ -186,42 +189,93 @@ static int g_guarding;
  * waiting on g.cmd for the chip): no more sending, no frames registered, the access point stopped (which also ends
  * g.cmd's ownership of it, so closing g.cmd later stops nobody's), and while no hostapd or wpa_supplicant runs yet,
  * the interface down, a station, its own address. The copy of the driver stays loaded, the mark with it; the other
- * Wi-Fi runs on it. radio_close leaves the rest */
+ * Wi-Fi runs on it. radio_close leaves the rest, and calls this again once the guard has ended: what the guard could
+ * not do (no socket, a call that failed) is done then */
 static void hand_over(int fd) {
-    if (__atomic_exchange_n(&g_handed, 1, __ATOMIC_ACQ_REL)) return;
+    __atomic_store_n(&g_handed, 1, __ATOMIC_RELEASE);
     pthread_mutex_lock(&g.tx_lock);
     if (g.tx >= 0) close(g.tx);
     g.tx = -1;
     pthread_mutex_unlock(&g.tx_lock);
     const int events = __atomic_exchange_n(&g.events, -1, __ATOMIC_ACQ_REL);
     if (events >= 0) close(events);
-    if (fd < 0 || !wifi_there()) return;
-    if (wifi_daemons()) wifi_ap_stop(fd);
-    else give_interface(fd);
+    if (g_ready || fd < 0 || !wifi_there()) return;
+    if (wifi_daemons()) { wifi_ap_stop(fd); g_ready = 1; }
+    else g_ready = give_interface(fd) == 0;
 }
 
-static void watch(int in, const char *dir) { inotify_add_watch(in, dir, IN_CREATE | IN_MOVED_TO | IN_ONLYDIR); }
+/* ---- noticing another Wi-Fi ---- */
 
-/* Watches for another Wi-Fi apart from the loop, which can wait 3 s on the chip: the network mod's state file the
- * moment it is published (it writes a temporary file and links or renames it), and hostapd or wpa_supplicant every
- * guard_ms. Its run directory may not exist yet: the run root is watched for it */
+/* What is watched for one, from before radio_open looks whether there is one, so that none falls in between:
+ * - the network mod's state file, the moment it is published (it writes a temporary file and links or renames it). Its
+ *   run directory may not exist yet: the run root is watched for it;
+ * - DJI's: its software writes the interface's address to a file before it loads the driver, brings the interface up
+ *   and runs hostapd or wpa_supplicant. Handed over then, the interface has its own address again by the time DJI's
+ *   daemon reads it;
+ * - hostapd and wpa_supplicant run by anybody else: their files are opened to be run, and also to be read, so it only
+ *   makes the guard look for the process. */
+static struct {
+    int in, net, dji;                   /* inotify and its watches */
+    int stop;                           /* an eventfd: the guard is to end */
+    int all;                            /* each of them is watched: nothing is looked for by the clock */
+} g_watch = { .in = -1, .net = -1, .dji = -1, .stop = -1 };
+
+static int watch(const char *dir) { return inotify_add_watch(g_watch.in, dir, IN_CREATE | IN_MOVED_TO | IN_ONLYDIR); }
+
+/* Also again: Network's directory may just have been created */
+static void watch_network(void) {
+    char net[260];
+    netmod_dir(g.run, net, sizeof net);
+    g_watch.net = watch(net);
+}
+
+static void watch_stop(void) {
+    if (g_watch.in >= 0) close(g_watch.in);
+    if (g_watch.stop >= 0) close(g_watch.stop);
+    g_watch.in = g_watch.stop = -1;
+}
+
+static void watch_start(void) {
+    char root[220];
+    snprintf(root, sizeof root, "%s/..", g.run);
+    g_watch.stop = eventfd(0, EFD_CLOEXEC);
+    g_watch.in = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    const int up = watch(root);
+    watch_network();
+    g_watch.dji = inotify_add_watch(g_watch.in, TG_BACKPACK_RADIO_DJI_START_DIR, IN_CLOSE_WRITE | IN_MOVED_TO | IN_ONLYDIR);
+    const int ap = inotify_add_watch(g_watch.in, TG_BACKPACK_RADIO_HOSTAPD, IN_OPEN);
+    const int sta = inotify_add_watch(g_watch.in, TG_BACKPACK_RADIO_WPA_SUPPLICANT, IN_OPEN);
+    g_watch.all = g_watch.stop >= 0 && up >= 0 && g_watch.dji >= 0 && ap >= 0 && sta >= 0;
+}
+
+int radio_events(void) { return g_watch.all; }
+
+/* Takes what has happened: 1 when DJI's software has begun to start its Wi-Fi */
+static int watch_read(void) {
+    char buf[4096] __attribute__((aligned(__alignof__(struct inotify_event))));
+    int dji = 0;
+    for (ssize_t n; (n = read(g_watch.in, buf, sizeof buf)) > 0; )
+        for (const char *p = buf; p < buf + n; ) {
+            const struct inotify_event *e = (const void *)p;
+            if (e->wd == g_watch.dji && e->len && !strcmp(e->name, TG_BACKPACK_RADIO_DJI_START_FILE)) dji = 1;
+            p += sizeof *e + e->len;
+        }
+    watch_network();
+    return dji;
+}
+
+/* Apart from the loop, which can wait 3 s on the chip */
 static void *guard(void *arg) {
     (void)arg;
-    char net[260], root[220];
-    snprintf(root, sizeof root, "%s/..", g.run);
-    netmod_dir(g.run, net, sizeof net);
-    const int fd = wifi_socket(), in = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
-    if (in >= 0) { watch(in, root); watch(in, net); }
+    const int fd = wifi_socket();
     while (!g_guard_stop) {
-        struct pollfd p = { in, POLLIN, 0 };
-        if (poll(&p, in >= 0 ? 1 : 0, TG_BACKPACK_RADIO_GUARD_MS) > 0) {
-            char buf[1024] __attribute__((aligned(__alignof__(struct inotify_event))));
-            while (read(in, buf, sizeof buf) > 0) {}
-            watch(in, net);                         /* again: it may just have been created */
-        }
-        if (!g_guard_stop && taken()) { hand_over(fd); break; }
+        struct pollfd p[2] = { { g_watch.in, POLLIN, 0 }, { g_watch.stop, POLLIN, 0 } };
+        const int n = poll(p, 2, g_watch.all ? -1 : TG_BACKPACK_RADIO_GUARD_MS);
+        const int dji = n > 0 && p[0].revents && watch_read();
+        if (g_guard_stop) break;
+        if (dji) __atomic_store_n(&g_busy_at, now_ms(), __ATOMIC_RELAXED);      /* its daemon comes in a moment */
+        if (dji || taken()) { hand_over(fd); break; }
     }
-    if (in >= 0) close(in);
     if (fd >= 0) close(fd);
     return NULL;
 }
@@ -229,23 +283,24 @@ static void *guard(void *arg) {
 static void guard_stop(void) {
     if (!g_guarding) return;
     g_guard_stop = 1;
+    if (g_watch.stop >= 0) eventfd_write(g_watch.stop, 1);
     pthread_join(g_guard, NULL);
     g_guarding = 0;
 }
 
-int radio_open(const uint8_t uid[6], const char *run, char *err, size_t n) {
-    snprintf(g.run, sizeof g.run, "%s", run);
+static int take(const uint8_t uid[6], const char *run, char *err, size_t n) {
     if (not_free()) return RADIO_BUSY;
     if (owner_take(run, RECOVERY_WAIT_MS)) { snprintf(err, n, "cannot take the radio's lock"); return -1; }
     /* Network waits for its lock while the driver is swapped and the access point comes up, then finds it handed over */
     if (netmod_hold(run, NETWORK_WAIT_MS)) { owner_give(); return RADIO_BUSY; }
     if (taken()) { netmod_release(); owner_give(); return RADIO_BUSY; }   /* one may have started before */
     if (load(run, err, n)) { netmod_release(); owner_give(); return -1; }
-    g_handed = 0;
+    g_handed = g_ready = 0;
     if (listen_up(uid, err, n) == 0) {
         g_guard_stop = 0;
         g_guarding = pthread_create(&g_guard, NULL, guard, NULL) == 0;
-        netmod_release();                /* the guard watches from here on */
+        if (!g_guarding) g_watch.all = 0;       /* radio_receive looks */
+        netmod_release();                /* the guard takes it from here, and what happened since watch_start */
         return 0;
     }
     netmod_release();
@@ -253,17 +308,29 @@ int radio_open(const uint8_t uid[6], const char *run, char *err, size_t n) {
     return -1;
 }
 
+int radio_open(const uint8_t uid[6], const char *run, char *err, size_t n) {
+    snprintf(g.run, sizeof g.run, "%s", run);
+    watch_start();
+    const int rc = take(uid, run, err, n);
+    if (rc) watch_stop();
+    return rc;
+}
+
+/* What failed, failed because the guard was handing the radio over meanwhile, or by itself */
+static int lost(void) { return __atomic_load_n(&g_handed, __ATOMIC_ACQUIRE) ? RADIO_BUSY : -1; }
+
 int radio_receive(uint8_t *frame, int ms) {
     if (__atomic_load_n(&g_handed, __ATOMIC_ACQUIRE)) return RADIO_BUSY;
     const long long now = now_ms();
     if (now - g.checked >= CHECK_MS) {
         g.checked = now;
-        if (taken()) return RADIO_BUSY;
+        if (!g_watch.all && taken()) return RADIO_BUSY;
         /* someone else's `network down` (Network's, after its crash) brings it down, and the chip then hears
          * nothing while the mod would say Ready */
-        if (!wifi_running()) return -1;
+        if (!wifi_running()) return lost();
     }
-    const int n = ring_next(&g.ring, frame);
+    const int n = ring_next(&g.ring, frame);            /* up to 3 s, when the chip does not answer */
+    if (n < 0) return lost();
     if (n == 0) nap_ms(ms < TG_BACKPACK_RADIO_POLL_MS ? ms : TG_BACKPACK_RADIO_POLL_MS);
     return n;
 }
@@ -293,6 +360,7 @@ int radio_send_to(const uint8_t *msp, size_t n, int broadcast) {
  * unloaded and DJI's driver back if it was there */
 int radio_close(void) {
     guard_stop();
+    watch_stop();
     /* A Network in the middle of its up or down: another Wi-Fi, as far as unloading goes */
     const int held = netmod_hold(g.run, NETWORK_WAIT_MS) == 0;
     const int other = !held || __atomic_load_n(&g_handed, __ATOMIC_ACQUIRE) || taken();
