@@ -9,6 +9,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "clock.h"
 #include "ht.h"
 #include "ptr.h"
 #include "radio.h"
@@ -24,12 +25,6 @@ static volatile int g_stop;
 static pthread_t g_thread;
 static int g_running;
 
-static long long mono_ms(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return t.tv_sec * 1000LL + t.tv_nsec / 1000000;
-}
-
 static int get(volatile int *v) { return __atomic_load_n(v, __ATOMIC_RELAXED); }
 static void set(volatile int *v, int x) { __atomic_store_n(v, x, __ATOMIC_RELAXED); }
 
@@ -44,7 +39,7 @@ ht_state_t ht_state(void) { return (ht_state_t)get(&g_state); }
 
 int ht_recentered(void) {
     const long long at = __atomic_load_n(&g_recentered_at, __ATOMIC_RELAXED);
-    return at >= 0 && mono_ms() - at < TG_BACKPACK_HT_RECENTERED_MS;
+    return at >= 0 && now_ms() - at < TG_BACKPACK_HT_RECENTERED_MS;
 }
 
 static void *loop(void *arg) {
@@ -55,7 +50,7 @@ static void *loop(void *arg) {
     struct timespec next;
     clock_gettime(CLOCK_MONOTONIC, &next);
     while (!get(&g_stop)) {
-        const long long now = mono_ms();
+        const long long now = now_ms();
         const int wanted = get(&g_setting) && get(&g_radio) && get(&g_switch) == 1;
         if (wanted && !was_wanted) g_recenter = 1;          /* as ExpressLRS: the switch turned on recenters */
         was_wanted = wanted;

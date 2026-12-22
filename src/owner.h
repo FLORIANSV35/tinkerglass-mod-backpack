@@ -10,17 +10,23 @@
 /* An exclusive flock on fd, waiting at most ms for it. 0, or -1 */
 int owner_flock(int fd, int ms);
 
-/* run: this mod's run directory. 0 the lock is ours, -1 another process still has it after ms */
+/* run: this mod's run directory. 0 the lock is ours, OWNER_HELD another process still has it after ms, -1 there is no
+ * lock to take (the directory is gone) */
+#define OWNER_HELD (-2)
 int owner_take(const char *run, int ms);
 void owner_give(void);
 /* While the lock is held: that the driver is (1) or no longer is (0) our copy. It stays in the lock file, so the
  * network mod refuses a radio that a crash or a failed restore left changed; a reboot makes the mark stale */
 int owner_mark(int changed);            /* -1: not written */
+/* This power-on's id, one line without its end; 0 when it cannot be read */
+size_t owner_boot_id(char *out, size_t n);
+
 /* While the lock is held: the mark is this boot's, so the driver loaded now is the copy an earlier run left */
 int owner_marked(void);
 
-/* What giving the radio back needs, kept beside the lock since that boot: whether DJI's driver was loaded before the
- * copy, and the interface's address before the UID. Not in the lock file, whose text is the network mod's to read */
+/* What giving the radio back needs, kept beside the lock since that boot, from before the first change until after the
+ * last: whether DJI's driver was loaded before the copy, and the interface's address before the UID. Not in the lock
+ * file, whose text is the network mod's to read */
 typedef struct { int stock, has_mac; uint8_t mac[6]; } owner_record_t;
 int owner_record_save(const char *run, const owner_record_t *r);
 /* 0 and r, -1 none from this boot (r: stock 1, no address) */
