@@ -18,12 +18,13 @@
 #include "tg_contract.h"
 #include "tg_status.h"
 
-char g_run[160], g_config[192], g_state[224], g_status[224], g_log[224];
+char g_run[160], g_data[160], g_config[192], g_state[224], g_status[224], g_log[224];
 volatile sig_atomic_t g_stop;
 
 void app_paths(void) {
-    const char *run = getenv("TG_RUN_DIR"), *cfg = getenv("TG_CONFIG_FILE");
+    const char *run = getenv("TG_RUN_DIR"), *cfg = getenv("TG_CONFIG_FILE"), *data = getenv("TG_DATA_DIR");
     snprintf(g_run, sizeof g_run, "%s", run && *run ? run : TG_PATH_RUN "/backpack");
+    snprintf(g_data, sizeof g_data, "%s", data && *data ? data : TG_PATH_DATA "/backpack");
     if (cfg && *cfg) snprintf(g_config, sizeof g_config, "%s", cfg);
     else snprintf(g_config, sizeof g_config, "%s/backpack.conf", TG_PATH_CONFIG);
     snprintf(g_state, sizeof g_state, "%s/" TG_BACKPACK_STATE_FILE, g_run);

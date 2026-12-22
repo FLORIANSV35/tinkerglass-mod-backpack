@@ -288,12 +288,21 @@ static void guard_stop(void) {
     g_guarding = 0;
 }
 
+static int (*g_before_change)(void);
+void radio_before_change(int (*fn)(void)) { g_before_change = fn; }
+
 static int take(const uint8_t uid[6], const char *run, char *err, size_t n) {
     if (not_free()) return RADIO_BUSY;
     if (owner_take(run, RECOVERY_WAIT_MS)) { snprintf(err, n, "cannot take the radio's lock"); return -1; }
     /* Network waits for its lock while the driver is swapped and the access point comes up, then finds it handed over */
     if (netmod_hold(run, NETWORK_WAIT_MS)) { owner_give(); return RADIO_BUSY; }
     if (taken()) { netmod_release(); owner_give(); return RADIO_BUSY; }   /* one may have started before */
+    if (g_before_change && g_before_change()) {
+        snprintf(err, n, "cannot write in the data folder");
+        netmod_release();
+        owner_give();
+        return -1;
+    }
     if (load(run, err, n)) { netmod_release(); owner_give(); return -1; }
     g_handed = g_ready = 0;
     if (listen_up(uid, err, n) == 0) {

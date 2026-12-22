@@ -6,7 +6,7 @@
 #include <signal.h>
 #include <sys/types.h>
 
-extern char g_run[160], g_config[192], g_state[224], g_status[224], g_log[224];
+extern char g_run[160], g_data[160], g_config[192], g_state[224], g_status[224], g_log[224];
 extern volatile sig_atomic_t g_stop;        /* a SIGTERM, SIGINT or SIGHUP came, after stop_on_signals */
 
 void app_paths(void);                       /* from tgd's environment */

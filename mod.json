@@ -34,12 +34,13 @@
     "creates /data/misc/wifi/wifi_board_config.ini from DJI's board file when it is missing, as the Network mod does: the driver reads it as it loads; nothing else on the goggles' system is changed",
     "sends the head's movement (from the goggles' motion sensor, through core.hub) to the radio's backpack 50 times a second, only while the radio's HT switch is on",
     "with the Analog FPV mod: tunes its channel and starts or stops its recording when the radio says so, and draws the radio's OSD messages over the analog picture",
-    "with Start at power-on (off by default): a small library in the goggles' UI asks the menu to start the mod a few seconds after the UI is up"
+    "left on, it is on again after a power-off: a small library in the goggles' UI asks the menu to start the mod once the UI runs. Left off, it stays off"
   ],
   "build": {
     "preload": {
       "src": [
-        "preload/autostart.c"
+        "preload/autostart.c",
+        "src/remember.c"
       ]
     },
     "bins": {
@@ -87,13 +88,6 @@
     }
   ],
   "config": {
-    "start_at_power_on": {
-      "type": "bool",
-      "label": "Start at power-on",
-      "default": false,
-      "live": true,
-      "help": "Switches ELRS Backpack on by itself each time the mods start. tinkerglass itself must start at power-on too. It takes the goggles' Wi-Fi. Switched off by hand, it stays off until the next power-on."
-    },
     "head_tracking": {
       "type": "bool",
       "label": "Head tracking",

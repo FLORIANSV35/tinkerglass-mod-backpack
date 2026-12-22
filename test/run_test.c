@@ -24,6 +24,7 @@
 #include "../src/msg.c"
 #include "../src/osd.c"
 #include "../src/owner.c"
+#include "../src/remember.c"
 #include "../src/run.c"
 
 static int failed;
@@ -32,9 +33,10 @@ static int failed;
 /* ---- the pretended rest ---- */
 
 static struct {
-    long long now, end;                 /* the run is stopped at end */
+    long long now, end, kill_at;        /* the run is stopped at end, or killed at kill_at (0 never) */
     int opens, closes, asks, recovers, switches;
-    int busy_until_open, lost;          /* the first opens find the Wi-Fi in use; the radio is lost once */
+    int busy_until_open, lost;          /* the first opens find the Wi-Fi in use; radio_receive says so once */
+    int fails, dies, stops;             /* so many opens fail; the next one crashes, or is stopped by a SIGTERM */
     int ht_switch, open_now;
     int left_for;                       /* radio_recover: how many times there is still something to wait for */
     const struct { long long at; uint16_t function; uint8_t data[4]; int size; } *script;
@@ -42,13 +44,25 @@ static struct {
 } *w;
 
 long long now_ms(void) { return w->now; }
-static void pass(int ms) { w->now += ms > 0 ? ms : 1; if (w->now >= w->end) g_stop = 1; }
+static void pass(int ms) {
+    w->now += ms > 0 ? ms : 1;
+    if (w->kill_at && w->now >= w->kill_at) raise(SIGKILL);
+    if (w->now >= w->end) g_stop = 1;
+}
 void nap_ms(int ms) { pass(ms); }
 
+static int (*before_change)(void);
+void radio_before_change(int (*fn)(void)) { before_change = fn; }
+
 int radio_open(const uint8_t uid[6], const char *run, char *err, size_t n) {
-    (void)uid; (void)run; (void)err; (void)n;
+    (void)uid; (void)run;
+    snprintf(err, n, "pretended");
     w->opens++;
     if (w->busy_until_open >= w->opens) return RADIO_BUSY;
+    if (before_change()) return -1;
+    if (w->dies) raise(SIGKILL);
+    if (w->stops) { raise(SIGTERM); return -1; }
+    if (w->fails > 0) { w->fails--; return -1; }
     w->open_now = 1;
     return 0;
 }
@@ -64,7 +78,7 @@ const char *radio_holder(void) { return "Somebody"; }
 int radio_receive(uint8_t *frame, int ms) {
     CHECK(w->open_now, "only an open radio is read");
     pass(ms < 60 ? ms : 60);
-    if (w->lost) { w->lost = 0; return -1; }
+    if (w->lost) { const int rc = w->lost; w->lost = 0; return rc; }
     if (!w->script || !w->script[w->said].at || w->now < w->script[w->said].at) return 0;
     uint8_t uid[6], packet[32];
     espnow_uid("a test phrase", uid);
@@ -134,9 +148,16 @@ static void trouble(void) {
     CHECK(w->opens == 3 && w->closes == 1, "in use by another Wi-Fi: tried until it is free");
 
     memset(w, 0, sizeof *w);
-    w->lost = 1;
+    w->lost = -1;
     run_for(60000);
     CHECK(w->opens == 2 && w->closes == 2, "lost: given back, and opened again");
+    CHECK(strstr(file(g_log), "the Wi-Fi was lost"), "and the log says that it was lost");
+    memset(w, 0, sizeof *w);
+    w->lost = RADIO_BUSY;
+    unlink(g_log);
+    run_for(60000);
+    CHECK(w->opens == 2 && w->closes == 2, "handed over: opened again later");
+    CHECK(strstr(file(g_log), "another Wi-Fi started") && !strstr(file(g_log), "was lost"), "and the log says why");
 }
 
 /* A channel sent once is tuned once; the same in an answer to an ask does not undo one chosen on the goggles since */
@@ -195,39 +216,131 @@ static void ended(pid_t pid) {
     if (fd >= 0) close(fd);
 }
 
-/* Start at power-on, by the commands: only when it is set and nobody switched the mod off since this power-on */
+/* Until the run listens, for a few seconds of the real clock */
+static void listens(void) {
+    for (int i = 0; i < 500 && !(w->open_now && !starting_marked(g_data)); i++) usleep(10000);
+    CHECK(w->open_now && !starting_marked(g_data), "it listens, and no mark is left");
+}
+
+/* A run in this process; whether it left the mark of a start that failed */
+static int left_mark(int ms) { run_for(ms); return starting_marked(g_data); }
+
+/* The mark of a start under way, by how the run went */
+static void start_mark(void) {
+    put(g_config, "bind_phrase=\n");
+    memset(w, 0, sizeof *w);
+    CHECK(!left_mark(5000), "no bind phrase: nothing was tried");
+    put(g_config, "bind_phrase=a test phrase\n");
+    memset(w, 0, sizeof *w);
+    w->busy_until_open = 1 << 30;
+    CHECK(!left_mark(60000) && w->opens > 3, "another Wi-Fi all the time: nothing was tried");
+    memset(w, 0, sizeof *w);
+    CHECK(!left_mark(5000) && w->closes == 1, "it listened");
+    memset(w, 0, sizeof *w);
+    w->fails = 2;
+    CHECK(!left_mark(60000) && w->closes == 1, "it listened at the third try");
+    memset(w, 0, sizeof *w);
+    w->stops = 1;
+    CHECK(!left_mark(60000) && w->opens == 1, "stopped while it started: not a failure");
+    memset(w, 0, sizeof *w);
+    w->lost = -1;
+    run_for(100);                       /* lost at the first read; what follows is another start's */
+    CHECK(!starting_marked(g_data), "lost after it listened: no mark");
+    memset(w, 0, sizeof *w);
+    w->fails = 1 << 30;
+    CHECK(left_mark(60000) && w->opens == TG_BACKPACK_RADIO_TRIES, "given up: marked");
+    memset(w, 0, sizeof *w);
+    w->busy_until_open = 2;
+    CHECK(!left_mark(60000) && w->closes == 1, "an earlier start's mark goes once one listens");
+
+    /* killed while it waits, as by a power-off: a stop would clear the mark whatever the waiting did */
+    for (int busy = 0; busy <= 1; busy++) {
+        put(g_config, busy ? "bind_phrase=a test phrase\n" : "bind_phrase=\n");
+        memset(w, 0, sizeof *w);
+        w->busy_until_open = busy ? 1 << 30 : 0;
+        w->kill_at = 1000000 + 20000;
+        const pid_t child = fork();
+        if (!child) { run_for(60000); _exit(0); }
+        int st;
+        waitpid(child, &st, 0);
+        CHECK(WIFSIGNALED(st) && (w->opens > 3) == busy, "killed while it waited");
+        CHECK(!starting_marked(g_data), busy ? "for another Wi-Fi: no mark" : "for a bind phrase: no mark");
+    }
+
+    /* crashed as it opened the radio, also after it had waited for another Wi-Fi */
+    for (int busy = 0; busy <= 2; busy += 2) {
+        memset(w, 0, sizeof *w);
+        w->busy_until_open = busy;
+        w->dies = 1;
+        starting_mark(g_data, 0);
+        const pid_t child = fork();
+        if (!child) { run_for(60000); _exit(0); }
+        int st;
+        waitpid(child, &st, 0);
+        CHECK(WIFSIGNALED(st) && starting_marked(g_data), "crashed as it started: marked");
+    }
+    starting_mark(g_data, 0);
+    char was[160];
+    snprintf(was, sizeof was, "%s", g_data);
+    snprintf(g_data, sizeof g_data, "/proc/nowhere");
+    memset(w, 0, sizeof *w);
+    run_for(60000);
+    CHECK(!w->open_now && !w->closes, "the mark cannot be written: nothing is started");
+    snprintf(g_data, sizeof g_data, "%s", was);
+}
+
+/* What is remembered: "on\n", "off\n", or "" nothing yet */
+static const char *left(void) {
+    char path[240];
+    snprintf(path, sizeof path, "%s/" TG_BACKPACK_LAST_STATE_FILE, g_data);
+    return file(path);
+}
+static int left_on(void) { return !strcmp(left(), "on\n"); }
+
+/* At power-on, by the commands: as the pilot left it. What `autostart` finds is on the flash, so a power-off is a run
+ * that is gone, killed or not */
 static void power_on(void) {
-    char off[240];
-    snprintf(off, sizeof off, "%s/switched-off", g_run);
     unlink(g_state);
     memset(w, 0, sizeof *w);
     w->now = 1000000;
     w->end = 1LL << 60;                 /* a run stays up until it is stopped */
     g_stop = 0;                         /* the runs above ended with it set, and a new one is a fork of this */
     put(g_config, "bind_phrase=a test phrase\n");
-    CHECK(command("autostart") == 0 && !running(), "never set: not started");
+    CHECK(command("autostart") == 0 && !running(), "never switched on: not started");
+    CHECK(command("up") == 0 && running() && !*left(), "`up` is not the pilot's hand: nothing is remembered");
+    CHECK(command("down") == 0 && !running() && !*left(), "nor is `down`");
+
+    /* the setting of earlier builds, until the mod is switched */
     put(g_config, "bind_phrase=a test phrase\nstart_at_power_on=0\n");
-    CHECK(command("autostart") == 0 && !running(), "turned off: not started");
+    CHECK(command("autostart") == 0 && !running(), "an earlier build's setting, off: not started");
     put(g_config, "bind_phrase=a test phrase\nstart_at_power_on=1\n");
-    CHECK(command("autostart") == 0 && running(), "set: started");
+    CHECK(command("autostart") == 0 && running() && !*left(), "on: started, and still nothing of the pilot's to remember");
+    CHECK(command("toggle") == 0 && !running() && !strcmp(left(), "off\n"), "switched off: remembered");
+    CHECK(command("autostart") == 0 && !running(), "and not started, whatever that setting says");
+    put(g_config, "bind_phrase=a test phrase\nstart_at_power_on=0\n");
+
+    CHECK(command("toggle") == 0 && running() && left_on(), "switched on: remembered");
+    listens();
     pid_t pid = running();
     CHECK(command("autostart") == 0 && running() == pid, "already up: left as it is, never switched off");
-
-    kill(pid, SIGTERM);                 /* what a reload of the goggles' UI does */
+    kill(pid, SIGTERM);                 /* what a reload of the goggles' UI, or the end of the session, does */
     ended(pid);
-    CHECK(command("autostart") == 0 && running() && running() != pid, "after a UI reload: back");
+    CHECK(left_on(), "a SIGTERM changes nothing of it");
+    CHECK(command("autostart") == 0 && running() && running() != pid, "after a UI reload, or a power-off: back");
+    listens();
     pid = running();
     kill(pid, SIGKILL);
-    CHECK(command("autostart") == 0 && running() && running() != pid, "right after a kill: back too");
-
-    CHECK(command("toggle") == 0 && !running() && !access(off, F_OK), "switched off by hand: marked");
-    CHECK(command("autostart") == 0 && !running(), "and not started again by itself");
-    put(off, "00000000-0000-0000-0000-000000000000");
-    CHECK(command("autostart") == 0 && running(), "at the next power-on it is");
-    CHECK(command("toggle") == 0 && command("toggle") == 0 && running() && access(off, F_OK), "switched on by hand: no mark");
-    pid = running();
-    CHECK(command("down") == 0 && !running() && command("autostart") == 0 && running(), "`down` is not a hand's: no mark");
+    CHECK(command("autostart") == 0 && running() && running() != pid && left_on(), "right after a kill: back too");
+    listens();
+    CHECK(command("down") == 0 && !running() && left_on(), "`down` changes nothing of it");
+    CHECK(command("autostart") == 0 && running(), "so it is back");
+    listens();
+    kill(running(), SIGKILL);
+    CHECK(command("toggle") == 0 && running() && left_on(), "switched on right after a kill: on, not off");
+    CHECK(command("toggle") == 0 && !running() && command("autostart") == 0 && !running(), "switched off: stays off");
+    CHECK(command("up") == 0 && running() && !strcmp(left(), "off\n"), "`up` changes nothing of it either");
     command("down");
+    last_state_save(g_data, 1);
 
     memset(w, 0, sizeof *w);
     w->now = 1000000;
@@ -236,6 +349,26 @@ static void power_on(void) {
     CHECK(command("autostart") == 0 && running(), "another Wi-Fi is on: up all the same, waiting for it");
     pid = running();
     CHECK(command("down") == 0 && !running() && !w->open_now, "without touching the radio");
+
+    memset(w, 0, sizeof *w);
+    w->now = 1000000;
+    w->end = 1LL << 60;
+    w->dies = 1;
+    CHECK(command("autostart") == 0, "a start that crashes");
+    for (int i = 0; i < 500 && running(); i++) usleep(10000);
+    for (int i = 0; i < 500 && !w->recovers; i++) usleep(10000);        /* its keeper is done with its files */
+    const int opens = w->opens;
+    CHECK(opens == 1 && command("autostart") == 0 && !running() && w->opens == opens, "is not tried again by itself");
+    CHECK(left_on(), "though the pilot left it on, which a crash does not change");
+    CHECK(strstr(file(g_status), "Not started") && strstr(file(g_log), "last start failed"), "Home and the log say so");
+    w->dies = 0;
+    CHECK(command("autostart") == 0 && !running(), "nor at any later power-on");
+    CHECK(command("toggle") == 0 && running(), "by hand it is");
+    listens();
+    CHECK(!strstr(file(g_status), "Not started"), "and Home says how it goes");
+    kill(running(), SIGKILL);
+    CHECK(command("autostart") == 0 && running(), "once it has listened, by itself again");
+    command("down");
 }
 
 int main(int argc, char **argv) {
@@ -250,6 +383,7 @@ int main(int argc, char **argv) {
     trouble();
     channel();
     keeping();
+    start_mark();
     power_on();
     return failed;
 }

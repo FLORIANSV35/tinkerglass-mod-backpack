@@ -16,6 +16,7 @@
 #include "msg.h"
 #include "osd.h"
 #include "radio.h"
+#include "remember.h"
 #include "ring.h"
 #include "tg_backpack_contract.h"
 #include "tg_contract.h"
@@ -30,14 +31,19 @@ static int analog(void) { return access(TG_PATH_ANALOG_DIR, F_OK) == 0; }
 
 /* Where the way to the radio is kept: the mod's data directory */
 static void addr_where(char *out, size_t n) {
-    const char *data = getenv("TG_DATA_DIR");
-    snprintf(out, n, "%s/" TG_BACKPACK_ADDR_FILE, data && *data ? data : TG_PATH_DATA "/backpack");
+    snprintf(out, n, "%s/" TG_BACKPACK_ADDR_FILE, g_data);
 }
 
 static void start_addr(addr_t *a, const char *file, const uint8_t uid[6], long long now) {
     addr_start(a, addr_load(file, uid) == 1, now);
     radio_address(a->broadcast);
 }
+
+/* The mark of a start under way (remember.h), only until this run has listened once: what goes wrong later is no
+ * reason not to start it at the next power-on */
+static int g_listened;
+static int start_under_way(void) { return g_listened ? 0 : starting_mark(g_data, 1); }
+static void start_over(void) { if (!g_listened) starting_mark(g_data, 0); }
 
 static void close_radio(void) {
     const int rc = radio_close();
@@ -100,6 +106,8 @@ void run(void) {
     addr_where(addr_file, sizeof addr_file);
     ht_state_t ht_was = HT_OFF;
     say("up");
+    g_listened = 0;
+    radio_before_change(start_under_way);       /* not before: until then nothing can take the goggles down */
     if (ht_start()) say("head tracking cannot start its thread");
     osd_open(&osd, TG_PATH_ANALOG_DIR "/" TG_BACKPACK_ANALOG_OSD_FILE);
     while (!g_stop) {
@@ -127,7 +135,10 @@ void run(void) {
                 ht_switch(ht_sw = -1);          /* and its head tracking */
                 start_addr(&addr, addr_file, uid, now);     /* and finds the new radio's way */
             }
-            if (!*phrase) status("amber", "No bind phrase", "Set it in the web app");
+            if (!*phrase) {
+                start_over();
+                status("amber", "No bind phrase", "Set it in the web app");
+            }
         }
         if (due && now >= due) {
             due = 0;
@@ -147,12 +158,18 @@ void run(void) {
             if (rc == RADIO_BUSY) {
                 if (!waiting) say("the goggles' Wi-Fi is in use");
                 waiting = 1;
+                if (!failures) start_over();
                 status("amber", "Wi-Fi in use", radio_holder());
+            } else if (rc && g_stop) {          /* stopped while it started: not a failure */
+                break;
             } else if (rc) {
+                start_under_way();          /* also one that changed nothing (no lock, say): it did not come to listen */
                 say("%s", err);
                 if (++failures >= TG_BACKPACK_RADIO_TRIES) say("given up: switch the mod off and on to try again");
                 status("red", "No radio", err);
             } else {
+                start_over();
+                g_listened = 1;
                 open_ = 1;
                 failures = 0;
                 waiting = 0;
@@ -252,6 +269,7 @@ void run(void) {
             }
         }
     }
+    if (!failures) start_over();
     ht_stop();                          /* before the radio goes: it sends on it */
     if (open_) close_radio();
     else if (radio_recover(g_run, 0) == -1) say("could not give the Wi-Fi back");   /* the copy another Wi-Fi had, now free */
