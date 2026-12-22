@@ -3,6 +3,7 @@
 
 #define _GNU_SOURCE
 #include "../src/act.c"
+#include "../src/addr.c"
 #include "../src/config.c"
 #include "../src/driver.c"
 #include "../src/espnow.c"
@@ -549,6 +550,58 @@ static void settings(const char *dir) {
     unlink(path);
 }
 
+/* The way to the radio's backpack: asks alternate until one is answered, a recheck goes back to the UID */
+static void addressing(const char *dir) {
+    addr_t a;
+    int bc = -1;
+    addr_start(&a, 0, 1000);
+    CHECK(addr_probe(&a, 1000, &bc) == 1 && bc == 0, "the first ask goes to the UID");
+    CHECK(addr_probe(&a, 1100, &bc) == 0, "one ask at a time");
+    CHECK(addr_heard(&a, 1100) == 1 && a.confirmed && !a.broadcast, "answered: to the UID");
+    CHECK(addr_heard(&a, 1200) == 0, "a message nobody asked for says nothing");
+
+    addr_start(&a, 0, 0);
+    addr_probe(&a, 0, &bc);
+    CHECK(addr_probe(&a, TG_BACKPACK_ADDR_WAIT_MS, &bc) == 0 && a.broadcast && !a.confirmed, "unanswered: everyone next");
+    CHECK(addr_heard(&a, TG_BACKPACK_ADDR_WAIT_MS + 1) == 0, "an answer after the wait is not one");
+    long long t = TG_BACKPACK_ADDR_WAIT_MS + TG_BACKPACK_ADDR_PROBE_MS;
+    CHECK(addr_probe(&a, t, &bc) == 1 && bc == 1, "the next ask goes to everyone");
+    CHECK(addr_heard(&a, t + 10) == 1 && a.confirmed && a.broadcast, "answered: to everyone");
+
+    t += 10 + TG_BACKPACK_ADDR_RECHECK_MS;
+    CHECK(addr_probe(&a, t, &bc) == 1 && bc == 0, "a recheck tries the UID");
+    t += TG_BACKPACK_ADDR_WAIT_MS;
+    CHECK(addr_probe(&a, t, &bc) == 0 && a.confirmed && a.broadcast, "unanswered recheck: still everyone");
+    t += TG_BACKPACK_ADDR_RECHECK_MS;
+    addr_probe(&a, t, &bc);
+    CHECK(addr_heard(&a, t + 5) == 1 && a.confirmed && !a.broadcast, "the UID answers: back to the standard way");
+
+    t += 5 + TG_BACKPACK_ADDR_RECHECK_MS;
+    addr_probe(&a, t, &bc);
+    t += TG_BACKPACK_ADDR_WAIT_MS;
+    CHECK(addr_probe(&a, t, &bc) == 0 && !a.confirmed && a.broadcast, "the UID stops answering: look again");
+
+    addr_start(&a, 1, 0);
+    CHECK(addr_probe(&a, 0, &bc) == 1 && bc == 1, "a remembered way is asked first");
+    addr_probe(&a, TG_BACKPACK_ADDR_WAIT_MS, &bc);
+    for (int i = 1; i < TG_BACKPACK_ADDR_PROBES; i++) {
+        t = a.next;
+        CHECK(addr_probe(&a, t, &bc) == 1 && bc == (i % 2 == 0), "asks alternate");
+        addr_probe(&a, t + TG_BACKPACK_ADDR_WAIT_MS, &bc);
+    }
+    CHECK(addr_probe(&a, t + 3600000, &bc) == 0, "then it waits for the radio, as a VRx does");
+    addr_kick(&a, t + TG_BACKPACK_ADDR_WAIT_MS + 1);
+    CHECK(addr_probe(&a, t + TG_BACKPACK_ADDR_WAIT_MS + 1, &bc) == 1, "the HT switch going on asks at once");
+
+    char path[300];
+    snprintf(path, sizeof path, "%s/addressing", dir);
+    const uint8_t uid[6] = { 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc }, other[6] = { 2, 0, 0, 0, 0, 1 };
+    CHECK(addr_load(path, uid) == -1, "nothing remembered");
+    CHECK(addr_save(path, uid, 1) == 0 && addr_load(path, uid) == 1, "everyone, remembered");
+    CHECK(addr_save(path, uid, 0) == 0 && addr_load(path, uid) == 0, "the UID, remembered");
+    CHECK(addr_load(path, other) == -1, "another radio's is not ours");
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) return 2;
     parsing();
@@ -560,6 +613,7 @@ int main(int argc, char **argv) {
     patching(argv[1]);
     ringing();
     head_tracking();
+    addressing(argv[1]);
     settings(argv[1]);
     return failed;
 }

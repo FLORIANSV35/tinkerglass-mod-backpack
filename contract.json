@@ -47,15 +47,21 @@
     "tries": 3
   },
   "backpack_ht": {
-    "$comment": "Head tracking (src/ht.c): MSP SET_PTR to the radio every period_ms while its HT switch is on, from core.hub's IMU, as ExpressLRS's own head trackers send it (Backpack's src/module_base.cpp): -180 to 180 degrees over min_value to max_value (CRSF units), pan the negated yaw. Nothing is sent once the IMU has been silent for stale_ms; the radio lets go of its channels a second later. ask_ms between asks for the radio's cached state (MSP_ELRS_REQU_VTX_PKT), at most ask_tries until it answers. Home says Recentered for recentered_ms. hub_retry_ms before opening the hub again.",
+    "$comment": "Head tracking (src/ht.c): MSP SET_PTR to the radio every period_ms while its HT switch is on, from core.hub's IMU, as ExpressLRS's own head trackers send it (Backpack's src/module_base.cpp): -180 to 180 degrees over min_value to max_value (CRSF units), pan the negated yaw. Nothing is sent once the IMU has been silent for stale_ms; the radio lets go of its channels a second later. Home says Recentered for recentered_ms. hub_retry_ms before opening the hub again.",
     "period_ms": 20,
     "stale_ms": 200,
     "min_value": 191,
     "max_value": 1792,
-    "ask_ms": 3000,
-    "ask_tries": 10,
     "recentered_ms": 3000,
     "hub_retry_ms": 1000
+  },
+  "backpack_addr": {
+    "$comment": "Which way frames reach the radio's backpack (src/addr.c): to the UID, as every ExpressLRS backpack sends, or to everyone, which some TX backpacks need. An ask for the radio's cached state (MSP_ELRS_REQU_VTX_PKT) answered within wait_ms says its way works. Unanswered, asks alternate the two ways every probe_ms, at most probes of them, as a VRx asks for its first seconds; they start again when the radio's HT switch goes on. Once one is answered, every recheck_ms one ask to the UID moves back to it when it works. The way that worked is kept for the UID in file, in the mod's data directory.",
+    "wait_ms": 300,
+    "probe_ms": 1000,
+    "probes": 10,
+    "recheck_ms": 60000,
+    "file": "addressing"
   },
   "backpack_ring": {
     "$comment": "The chip's receive buffers in its memory (src/ring.c), found by reading it on firmware 1.0.1600. Each bank holds bank_buffers of buffer_size bytes from bank_first on; extra_buffers lie past the banks. A frame's 802.11 header lands frame_offset into its buffer. first_buffers: those seen in use, read every round; sweep: how many of the others each round. Nothing outside these is read: a read past the chip's memory crashes its firmware.",
