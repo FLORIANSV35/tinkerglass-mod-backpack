@@ -5,7 +5,7 @@
   "name": "ELRS Backpack",
   "version": "0.3.1",
   "summary": "Head tracking to the radio, and the radio's VTx channel, DVR switch and OSD messages, over the goggles' own Wi-Fi.",
-  "description": "The goggles and an ExpressLRS radio talk over the goggles' own Wi-Fi, with nothing to plug in: set the radio's bind phrase once in the tinkerglass web app. Head tracking: while the radio's HT switch is on (ExpressLRS Lua > Backpack > HT Enable), the goggles send the head's movement to the radio, which hands it to EdgeTX's trainer inputs or to AUX channels, as ExpressLRS's own head trackers do; turning the switch on recenters. With the Analog FPV mod also: VTX Administrator's Send VTx changes the analog channel, the radio's DVR switch asks it to record (once Analog FPV takes that), and ExpressLRS OSD messages (a race timer's, say) show over the analog picture. While it is on, the goggles' Wi-Fi and the Network mod must be off.",
+  "description": "The goggles and an ExpressLRS radio talk over the goggles' own Wi-Fi, with nothing to plug in: set the radio's bind phrase once in the tinkerglass web app. Head tracking: while the radio's HT switch is on (ExpressLRS Lua > Backpack > HT Enable), the goggles send the head's movement to the radio, which hands it to EdgeTX's trainer inputs or to AUX channels, as ExpressLRS's own head trackers do; turning the switch on recenters. With the Analog FPV mod also: VTX Administrator's Send VTx changes the analog channel, the radio's DVR switch asks it to record (once Analog FPV takes that), and ExpressLRS OSD messages (a race timer's, say) show over the analog picture. It shares the Wi-Fi: when the goggles' own Wi-Fi or the Network mod starts, it steps aside, and it listens again once they stop.",
   "images": [
     "docs/screenshots/settings1.png",
     "docs/screenshots/home.png"
@@ -32,7 +32,7 @@
     "core.menu": "^1.0.0"
   },
   "default": false,
-  "maturity": "alpha",
+  "maturity": "beta",
   "capabilities": [
     "takes the goggles' Wi-Fi: loads a copy of DJI's driver with its logging turned off (its log level, and the two calls that log every frame sent, made no-ops; only if the file matches what is expected), holds channel 1 as a hidden access point nobody can join, and reads the received frames from the Wi-Fi chip's memory with the driver's factory command",
     "creates /data/misc/wifi/wifi_board_config.ini from DJI's board file when it is missing, as the Network mod does: the driver reads it as it loads; nothing else on the goggles' system is changed",
