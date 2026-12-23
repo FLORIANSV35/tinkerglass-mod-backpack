@@ -8,11 +8,11 @@ radio (TX backpack) ))) ESP-NOW ))) goggles' Wi-Fi ─► backpack ─► Analog
                     (((         (((                ◄─ backpack ◄─ goggles' IMU (core.hub): head tracking
 ```
 
-Status: **alpha.** On goggles (firmware 01.00.1600), head tracking and the channel change work with a radio; the
-recording needs an Analog FPV that takes the request, which none published does yet; a race timer's OSD messages show on
-the picture and in the recording. The Wi-Fi changes hands with DJI's own and with the published Network mod (0.3.2) and
-back, also when both start at once (see [Sharing the Wi-Fi](#sharing-the-wi-fi-with-network-and-dji)). Not yet checked:
-long bursts of OSD lines, a power cycle.
+Status: **beta.** On goggles (firmware 01.00.1600), with a RadioMaster TX16S MKII and Nomad, head tracking and the
+channel change work; the recording needs an Analog FPV that takes the request, which none published does yet; a race
+timer's OSD messages show on the picture and in the recording. The Wi-Fi changes hands with DJI's own and with the
+published Network mod (0.3.2) and back, also when both start at once (see
+[Sharing the Wi-Fi](#sharing-the-wi-fi-with-network-and-dji)). Not yet checked: long bursts of OSD lines, a power cycle.
 
 ## Using it
 
@@ -21,7 +21,8 @@ long bursts of OSD lines, a power cycle.
    published one does not yet (tinkerglass-org/tinkerglass-mod-analog pull requests 10 and 11).
 2. Give it the radio's ExpressLRS bind phrase in the tinkerglass web app (or with `tg config`): the goggles show
    text settings but have no keyboard to type one.
-3. Turn off the goggles' own Wi-Fi.
+3. The mod listens while the goggles' own Wi-Fi and the Network mod are off: when one of them starts, it steps aside,
+   and it listens again once they stop.
 4. **More > tinkerglass > Mods > ELRS Backpack**: on. Home shows whether it is listening.
 
 | On the radio | On the goggles |
