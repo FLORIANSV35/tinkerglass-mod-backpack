@@ -62,25 +62,12 @@ static void close_radio(void) {
 static int from_radio(const char *key) { return config_from_radio(g_config, key); }
 
 /* Home while the radio is held: head tracking first, else the radio's last word */
-static void listening(const char *said, int ht_switch_now) {
-    switch (ht_state()) {
-    case HT_SENDING:
-        status("green", "Head tracking", ht_recentered() ? "Recentered"
-                                                         : "Sending to the radio");
-        return;
-    case HT_NO_IMU:
-        status("amber", "No head tracking", "Motion sensor silent");
-        return;
-    case HT_IDLE:
-        if (!*said && ht_switch_now == 0) { status("green", "Ready", "Radio HT switch is off"); return; }
-        break;
-    default:
-        break;
-    }
-    if (*said || ht_switch_now >= 0 || radio_count().heard)
-        status("green", "Ready", *said ? said : ht_state() == HT_OFF ? "Head tracking is off"
-                                                    : ht_switch_now < 0 ? "Flip the radio's HT switch" : "The radio is there");
-    else status("green", "Waiting", "Flip the radio's HT switch, or check the phrase");
+static void listening(const char *said) {
+    const ht_state_t ht = ht_state();
+    if (ht == HT_SENDING) status("green", "Head tracking", ht_recentered() ? "Recentered" : "Sending");
+    else if (ht == HT_NO_IMU) status("amber", "No head tracking", "Motion sensor silent");
+    else if (*said || radio_count().heard) status("green", "Ready", *said ? said : "Radio found");
+    else status("green", "Waiting", "No radio yet");
 }
 
 static const char *ht_words(ht_state_t s) {
@@ -155,7 +142,7 @@ void run(void) {
                 else radio_rec = due_rec;
                 if (strcmp(said, last)) {
                     say("%s", said);
-                    if (open_) listening(said, ht_sw);                  /* else Home says why there is no radio */
+                    if (open_) listening(said);                  /* else Home says why there is no radio */
                     snprintf(last, sizeof last, "%s", said);
                 }
             }
@@ -183,7 +170,7 @@ void run(void) {
                 waiting = 0;
                 start_addr(&addr, addr_file, uid, now);
                 say("listening on channel 1; another Wi-Fi is noticed %s", radio_events() ? "by events" : "by looking for it");
-                listening(said, ht_sw);
+                listening(said);
                 continue;                       /* that took a while: the first ask with the time as it is now */
             }
         }
@@ -193,7 +180,7 @@ void run(void) {
             const ht_state_t s = ht_state();
             if (s != ht_was && (s == HT_SENDING || s == HT_NO_IMU || ht_was == HT_SENDING || ht_was == HT_NO_IMU)) say("%s", ht_words(s));
             ht_was = s;
-            listening(said, ht_sw);     /* written only when it changes */
+            listening(said);     /* written only when it changes */
         }
         if (!open_) { nap_ms(200); continue; }
         /* the radio's backpack keeps its last VTx and head tracking packets and sends them again when asked: that
@@ -277,7 +264,7 @@ void run(void) {
             } else continue;
             if (strcmp(said, last)) {           /* the radio repeats itself */
                 say("%s", said);
-                listening(said, ht_sw);
+                listening(said);
                 snprintf(last, sizeof last, "%s", said);
             }
         }

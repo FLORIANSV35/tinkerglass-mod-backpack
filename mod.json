@@ -61,7 +61,7 @@
   "menu": [
     {
       "label": "ELRS Backpack",
-      "subtitle": "Head tracking to the radio",
+      "subtitle": "ExpressLRS radio link",
       "run": "backpack",
       "args": [
         "toggle"

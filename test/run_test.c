@@ -208,7 +208,7 @@ static void silence(void) {
     CHECK(last && !strstr(last + 1, "heard 0 frames"), "said once while listening and once at the end");
 }
 
-/* What the radio says is not wanted, but it is there; its HT switch is not known */
+/* What the radio says is not wanted, but it is there */
 static void unwanted(void) {
     put(g_config, "head_tracking=1\nanalog=Off\nbind_phrase=a test phrase\n");
     memset(w, 0, sizeof *w);
@@ -216,7 +216,7 @@ static void unwanted(void) {
     run_for(11000);
     CHECK(strstr(file(g_status), "Waiting"), "not heard yet");
     run_for(16000);
-    CHECK(strstr(file(g_status), "Ready") && strstr(file(g_status), "Flip the radio's HT switch"), "heard: Home says so, and what is missing");
+    CHECK(strstr(file(g_status), "Ready") && strstr(file(g_status), "Radio found"), "heard: Home says so");
     put(g_config, "head_tracking=1\nbind_phrase=a test phrase\n");
 }
 
@@ -225,7 +225,7 @@ static void trouble(void) {
     w->busy_until_open = 2;
     run_for(60000);
     CHECK(w->opens == 3 && w->closes == 1, "in use by another Wi-Fi: tried until it is free");
-    CHECK(strstr(file(g_status), "Waiting") && strstr(file(g_status), "HT switch"), "nothing heard: Home says what to do");
+    CHECK(strstr(file(g_status), "Waiting") && strstr(file(g_status), "No radio yet"), "nothing heard: Home says so");
     memset(w, 0, sizeof *w);
     w->fails = 1 << 30;
     run_for(60000);
