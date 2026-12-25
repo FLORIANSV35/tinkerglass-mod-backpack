@@ -225,6 +225,7 @@ void run(void) {
                 }
                 continue;
             }
+            if (m.kind == MSG_OTHER) continue;      /* telemetry, say: no answer, and nothing to do */
             if (addr_heard(&addr, now_ms())) {
                 radio_address(addr.broadcast);
                 say("the radio's backpack takes frames %s", addr.broadcast ? "to everyone" : "to the UID");

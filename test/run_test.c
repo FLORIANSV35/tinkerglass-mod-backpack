@@ -165,6 +165,14 @@ static void radio_starts(void) {
     CHECK(w->said == 1 && w->asks > 5, "it is still asked which way works");
 }
 
+/* Telemetry (CRSF in MSP 0x0011) comes at any time, also right after an ask */
+static void telemetry(void) {
+    memset(w, 0, sizeof *w);
+    w->script = SCRIPT({ 1000100, 0x0011, { 0xc8, 2, 0x14, 0 }, 4 });
+    run_for(8000);
+    CHECK(w->said == 1 && w->asks > 5, "telemetry is not an answer: still asked");
+}
+
 static void trouble(void) {
     memset(w, 0, sizeof *w);
     w->busy_until_open = 2;
@@ -406,6 +414,7 @@ int main(int argc, char **argv) {
     listening_run();
     on_again();
     radio_starts();
+    telemetry();
     trouble();
     channel();
     keeping();
