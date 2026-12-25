@@ -17,8 +17,8 @@
 typedef int (*ring_read_t)(void *ctx, uint32_t addr, uint8_t *out, int words);
 
 /* What became of uid's frames. The gaps in their sequence numbers count what never came, on the air or here, and also
- * what uid sent to somebody else: missed is the most that can have been lost */
-typedef struct { unsigned heard, missed, late; } ring_count_t;
+ * what uid sent to somebody else: missed is the most that can have been lost. others: ESP-NOW frames of other senders */
+typedef struct { unsigned heard, missed, late, others; } ring_count_t;
 
 /* Rounds until every buffer has been looked at: a frame may be found that late, in one that was not known to be used */
 #define RING_SWEEP (RING_SLOTS / TG_BACKPACK_RING_SWEEP + 1)

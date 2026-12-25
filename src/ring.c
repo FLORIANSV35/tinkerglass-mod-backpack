@@ -47,7 +47,11 @@ static int seen_lately(const ring_t *r, uint64_t key) {
 static int look(ring_t *r, int s) {
     uint8_t peek[PEEK_WORDS * 4];
     if (r->read(r->ctx, r->slot[s].addr, peek, PEEK_WORDS)) return -1;
-    const uint64_t key = key_of(peek, r->uid);
+    const uint64_t key = key_of(peek, r->uid), any = key_of(peek, peek + 10);
+    if (!key && any && any != r->slot[s].last) {
+        r->slot[s].last = any;
+        r->count.others++;
+    }
     if (!key || key == r->slot[s].last) return 0;
     r->slot[s].hot = 1;
     if (seen_lately(r, key)) { r->slot[s].last = key; return 0; }
@@ -106,7 +110,7 @@ int ring_open(ring_t *r, const uint8_t uid[6], ring_read_t read, void *ctx) {
     for (int s = 0; s < RING_SLOTS; s++) {
         uint8_t peek[PEEK_WORDS * 4];
         if (read(ctx, r->slot[s].addr, peek, PEEK_WORDS)) return -1;
-        r->slot[s].last = key_of(peek, uid);
+        r->slot[s].last = key_of(peek, peek + 10);
     }
     return 0;
 }

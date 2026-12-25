@@ -45,10 +45,15 @@ static int g_listened;
 static int start_under_way(void) { return g_listened ? 0 : starting_mark(g_data, 1); }
 static void start_over(void) { if (!g_listened) starting_mark(g_data, 0); }
 
+/* Nothing from the radio but some from others: its UID is probably not the bind phrase's */
+static void say_heard(void) {
+    const ring_count_t c = radio_count();
+    say("heard %u frames from the radio, at most %u lost, %u found too late; %u from other senders", c.heard, c.missed, c.late, c.others);
+}
+
 static void close_radio(void) {
     const int rc = radio_close();
-    const ring_count_t c = radio_count();
-    if (c.heard) say("heard %u frames from the radio, at most %u lost, %u found too late", c.heard, c.missed, c.late);
+    say_heard();
     if (!rc) return;
     say("could not make the Wi-Fi interface a station again");
     if (radio_recover(g_run, 0) == -1) say("and could not give the Wi-Fi back: restart the goggles before another Wi-Fi");
@@ -195,6 +200,7 @@ void run(void) {
             uint8_t req[16];
             radio_send_to(req, msg_command(req, MSP_ELRS_REQU_VTX_PKT, &zero, 1), to_all);
             answer_until = addr.until;
+            if (addr.probes == TG_BACKPACK_ADDR_PROBES + 1) say_heard();        /* only when it was never heard */
         }
         /* lines come in a burst, and the chip has few buffers */
         const int n = radio_receive(frame, now < burst ? TG_BACKPACK_OSD_BURST_POLL_MS : 100);

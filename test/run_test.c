@@ -175,6 +175,15 @@ static void telemetry(void) {
     CHECK(w->said == 1 && w->asks > 5, "telemetry is not an answer: still asked");
 }
 
+/* Nothing heard: the log says so while it listens, once, and when it ends */
+static void silence(void) {
+    memset(w, 0, sizeof *w);
+    unlink(g_log);
+    run_for(60000);
+    const char *const first = strstr(file(g_log), "heard 0 frames from the radio"), *const last = first ? strstr(first + 1, "heard 0 frames") : NULL;
+    CHECK(last && !strstr(last + 1, "heard 0 frames"), "said once while listening and once at the end");
+}
+
 static void trouble(void) {
     memset(w, 0, sizeof *w);
     w->busy_until_open = 2;
@@ -442,6 +451,7 @@ int main(int argc, char **argv) {
     on_again();
     radio_starts();
     telemetry();
+    silence();
     trouble();
     channel();
     rec_delay();

@@ -472,7 +472,7 @@ static void ringing(void) {
     CHECK(drain(&r, 1, UID_TEST, got) == 1 && got[0] == 'd', "and read every round from then on");
 
     land(a, other, 12, (const uint8_t *)"x", 1);
-    CHECK(drain(&r, 100, UID_TEST, got) == 0, "another pair's radio");
+    CHECK(drain(&r, 100, UID_TEST, got) == 0 && r.count.others == 1, "another pair's radio: counted once");
     for (int i = 0; i < 100; i++) {             /* long after it was first seen, the frame still lies in b */
         land(a, UID_TEST, 20 + i, (const uint8_t *)"e", 1);
         CHECK(drain(&r, 1, UID_TEST, got) == 1, "each new one");
