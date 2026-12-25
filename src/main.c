@@ -13,7 +13,6 @@
 #include <unistd.h>
 
 #include "app.h"
-#include "config.h"
 #include "owner.h"
 #include "radio.h"
 #include "remember.h"
@@ -99,9 +98,7 @@ static void not_again(void) {
 /* At power-on, and after a reload of the UI: as the pilot left it. A start as any other: whatever the last run or
  * another Wi-Fi left is up()'s, the run's and its keeper's business */
 static int autostart(void) {
-    char old[8];
-    config_get(g_config, LAST_STATE_WAS, "", old, sizeof old);
-    if (!last_state_on(g_data, old) || up_already()) return 0;
+    if (!last_state_on(g_data) || up_already()) return 0;
     if (starting_marked(g_data)) { not_again(); return 0; }
     const int rc = up();
     if (rc && !running()) starting_mark(g_data, 1);
@@ -127,7 +124,6 @@ int main(int argc, char **argv) {
         if (!pid) { fprintf(stderr, "backpack: not running\n"); return 1; }
         return kill(pid, SIGUSR1) ? 1 : 0;
     }
-    if (!strcmp(cmd, "phy")) return radio_phy(stdout);
-    fprintf(stderr, "usage: backpack up|down|toggle|autostart|recenter|phy\n");
+    fprintf(stderr, "usage: backpack up|down|toggle|autostart|recenter\n");
     return 2;
 }

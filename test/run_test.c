@@ -34,28 +34,48 @@ static int failed;
 
 static struct {
     long long now, end, kill_at;        /* the run is stopped at end, or killed at kill_at (0 never) */
-    int opens, closes, asks, recovers, switches;
+    long long rephrase_at;              /* the bind phrase is changed then */
+    int opens, closes, asks, recovers, switches, recenters;
     int busy_until_open, lost;          /* the first opens find the Wi-Fi in use; radio_receive says so once */
     int fails, dies, stops;             /* so many opens fail; the next one crashes, or is stopped by a SIGTERM */
     int ht_switch, open_now;
+    int opening;                        /* how long an open takes */
+    long long lost_at;                  /* the Wi-Fi goes, and the pilot tunes to another channel */
+    long long free_at;                  /* the request for a recording can be written again */
+    int answer_open;                    /* after this open the first ask is answered with the last Send VTx */
     int left_for;                       /* radio_recover: how many times there is still something to wait for */
     const struct { long long at; uint16_t function; uint8_t data[4]; int size; } *script;
-    int said;
+    int said, said_before;              /* before the last open: not counted any more */
 } *w;
 
+static void put(const char *path, const char *text);
+static void tune(void);
+static char g_blocked[260];
 long long now_ms(void) { return w->now; }
 static void pass(int ms) {
     w->now += ms > 0 ? ms : 1;
     if (w->kill_at && w->now >= w->kill_at) raise(SIGKILL);
     if (w->now >= w->end) g_stop = 1;
+    if (w->free_at && w->now >= w->free_at) { w->free_at = 0; rmdir(g_blocked); }
+    if (w->rephrase_at && w->now >= w->rephrase_at) { w->rephrase_at = 0; put(g_config, "head_tracking=1\nbind_phrase=another\n"); tune(); }
 }
 void nap_ms(int ms) { pass(ms); }
+
+/* The channel chosen on the goggles */
+static void tune(void) {
+    char conf[260];
+    snprintf(conf, sizeof conf, "%s/" TG_BACKPACK_ANALOG_CONF_FILE, TG_PATH_ANALOG_DIR);
+    put(conf, "mode=0\nband=E\nchannel=5\nfreq_mhz=5905\n");
+}
 
 static int (*before_change)(void);
 void radio_before_change(int (*fn)(void)) { before_change = fn; }
 
+static uint8_t g_uid[6];
 int radio_open(const uint8_t uid[6], const char *run, char *err, size_t n) {
-    (void)uid; (void)run;
+    (void)run;
+    memcpy(g_uid, uid, sizeof g_uid);
+    if (w->opening) pass(w->opening);
     snprintf(err, n, "pretended");
     w->opens++;
     if (w->busy_until_open >= w->opens) return RADIO_BUSY;
@@ -64,14 +84,14 @@ int radio_open(const uint8_t uid[6], const char *run, char *err, size_t n) {
     if (w->stops) { raise(SIGTERM); return -1; }
     if (w->fails > 0) { w->fails--; return -1; }
     w->open_now = 1;
+    w->said_before = w->said;
     return 0;
 }
 int radio_close(void) { w->closes++; w->open_now = 0; return 0; }
 int radio_recover(const char *run, int patient) { (void)run; (void)patient; w->recovers++; return w->left_for-- > 0 ? RADIO_BUSY : 0; }
 void radio_cancel(void) {}
 int radio_events(void) { return 1; }
-int radio_phy(FILE *out) { (void)out; return 0; }
-ring_count_t radio_count(void) { return (ring_count_t){ .heard = (unsigned)w->said }; }
+ring_count_t radio_count(void) { return (ring_count_t){ .heard = (unsigned)(w->said - w->said_before) }; }
 void radio_address(int broadcast) { (void)broadcast; }
 int radio_send_to(const uint8_t *msp, size_t n, int broadcast) { (void)msp; (void)n; (void)broadcast; w->asks++; return 0; }
 const char *radio_holder(void) { return "Somebody"; }
@@ -79,6 +99,12 @@ int radio_receive(uint8_t *frame, int ms) {
     CHECK(w->open_now, "only an open radio is read");
     pass(ms < 60 ? ms : 60);
     if (w->lost) { const int rc = w->lost; w->lost = 0; return rc; }
+    if (w->lost_at && w->now >= w->lost_at) { w->lost_at = 0; tune(); return -1; }
+    if (w->answer_open && w->opens == w->answer_open) {
+        uint8_t vtx[32];
+        w->answer_open = 0;
+        return (int)espnow_frame(frame, RING_FRAME, g_uid, g_uid, vtx, msg_command(vtx, MSP_SET_VTX_CONFIG, (const uint8_t[]){ 36, 0 }, 2));
+    }
     if (!w->script || !w->script[w->said].at || w->now < w->script[w->said].at) return 0;
     uint8_t uid[6], packet[32];
     espnow_uid("a test phrase", uid);
@@ -91,7 +117,7 @@ int ht_start(void) { return 0; }
 void ht_stop(void) {}
 void ht_set(int setting, int radio_up) { (void)setting; (void)radio_up; }
 void ht_switch(int on) { if (on != w->ht_switch) w->switches++; w->ht_switch = on; }
-void ht_recenter(void) {}
+void ht_recenter(void) { w->recenters++; }
 ht_state_t ht_state(void) { return HT_IDLE; }
 int ht_recentered(void) { return 0; }
 
@@ -141,11 +167,70 @@ static void listening_run(void) {
     CHECK(strstr(file(g_log), "HT switch is off") && strstr(file(g_log), "down"), "the log has it");
 }
 
+/* The radio is switched off with its HT switch on, which it cannot say, and on again: a second "on" */
+static void on_again(void) {
+    memset(w, 0, sizeof *w);
+    w->script = SCRIPT({ 1012000, MSP_ELRS_SET_HEAD_TRACKING, { 1 }, 1 }, { 1040000, MSP_ELRS_SET_HEAD_TRACKING, { 1 }, 1 });
+    run_for(30000);
+    const int first = w->recenters;
+    memset(w, 0, sizeof *w);
+    w->script = SCRIPT({ 1012000, MSP_ELRS_SET_HEAD_TRACKING, { 1 }, 1 }, { 1040000, MSP_ELRS_SET_HEAD_TRACKING, { 1 }, 1 });
+    run_for(50000);
+    CHECK(w->said == 2 && w->recenters == first + 1, "a second \"on\" recenters again");
+    memset(w, 0, sizeof *w);
+    w->script = SCRIPT({ 1000100, MSP_ELRS_SET_HEAD_TRACKING, { 1 }, 1 });
+    run_for(5000);
+    CHECK(w->said == 1 && !w->recenters, "an answer does not");
+}
+
+/* The radio starts while it is asked: its own first "on", right after an ask to everyone, answers nothing */
+static void radio_starts(void) {
+    memset(w, 0, sizeof *w);
+    w->script = SCRIPT({ 1002100, MSP_ELRS_SET_HEAD_TRACKING, { 1 }, 1 });
+    run_for(8000);
+    CHECK(w->said == 1 && w->asks > 5, "it is still asked which way works");
+}
+
+/* Telemetry (CRSF in MSP 0x0011) comes at any time, also right after an ask */
+static void telemetry(void) {
+    memset(w, 0, sizeof *w);
+    w->script = SCRIPT({ 1000100, 0x0011, { 0xc8, 2, 0x14, 0 }, 4 });
+    run_for(8000);
+    CHECK(w->said == 1 && w->asks > 5, "telemetry is not an answer: still asked");
+}
+
+/* Nothing heard: the log says so while it listens, once, and when it ends */
+static void silence(void) {
+    memset(w, 0, sizeof *w);
+    unlink(g_log);
+    run_for(60000);
+    const char *const first = strstr(file(g_log), "heard 0 frames from the radio"), *const last = first ? strstr(first + 1, "heard 0 frames") : NULL;
+    CHECK(last && !strstr(last + 1, "heard 0 frames"), "said once while listening and once at the end");
+}
+
+/* What the radio says is not wanted, but it is there */
+static void unwanted(void) {
+    put(g_config, "head_tracking=1\nanalog=Off\nbind_phrase=a test phrase\n");
+    memset(w, 0, sizeof *w);
+    w->script = SCRIPT({ 1012000, MSP_SET_VTX_CONFIG, { 36, 0 }, 2 });
+    run_for(11000);
+    CHECK(strstr(file(g_status), "Waiting"), "not heard yet");
+    run_for(16000);
+    CHECK(strstr(file(g_status), "Ready") && strstr(file(g_status), "Radio found"), "heard: Home says so");
+    put(g_config, "head_tracking=1\nbind_phrase=a test phrase\n");
+}
+
 static void trouble(void) {
     memset(w, 0, sizeof *w);
     w->busy_until_open = 2;
     run_for(60000);
     CHECK(w->opens == 3 && w->closes == 1, "in use by another Wi-Fi: tried until it is free");
+    CHECK(strstr(file(g_status), "Waiting") && strstr(file(g_status), "No radio yet"), "nothing heard: Home says so");
+    memset(w, 0, sizeof *w);
+    w->fails = 1 << 30;
+    run_for(60000);
+    CHECK(strstr(file(g_status), "Wi-Fi failed"), "Home does not blame the radio");
+    starting_mark(g_data, 0);
 
     memset(w, 0, sizeof *w);
     w->lost = -1;
@@ -169,6 +254,56 @@ static void channel(void) {
     w->script = SCRIPT({ 1003000, MSP_SET_VTX_CONFIG, { 36, 0 }, 2 });
     run_for(6000);
     CHECK(strstr(file(conf), "band=R\nchannel=4\n"), "Send VTx tunes analog");
+    memset(w, 0, sizeof *w);
+    w->script = SCRIPT({ 1003000, MSP_SET_VTX_CONFIG, { 36, 0 }, 2 });
+    w->rephrase_at = 1005000;
+    run_for(8000);
+    CHECK(strstr(file(g_status), "Waiting"), "another phrase: a radio not heard yet");
+    put(g_config, "head_tracking=1\nbind_phrase=a test phrase\n");
+    memset(w, 0, sizeof *w);
+    w->script = SCRIPT({ 1003000, MSP_SET_VTX_CONFIG, { 36, 0 }, 2 });
+    w->rephrase_at = 1005000;
+    w->answer_open = 2;
+    run_for(8000);
+    CHECK(!w->answer_open && strstr(file(conf), "band=R\nchannel=4\n"), "its first answer is news, also if it is what the other radio said");
+    put(g_config, "head_tracking=1\nbind_phrase=a test phrase\n");
+
+    memset(w, 0, sizeof *w);
+    w->script = SCRIPT({ 1003000, MSP_SET_VTX_CONFIG, { 36, 0 }, 2 });
+    w->opening = 1000;
+    w->lost_at = 1006000;
+    w->answer_open = 2;
+    run_for(12000);
+    CHECK(w->opens == 2 && !w->answer_open && strstr(file(conf), "band=E\nchannel=5\n"), "a slow open: the first answer is still one, the pilot's channel stays");
+}
+
+/* The DVR switch with a start delay of 5 s, and a stop within it */
+static void rec_delay(void) {
+    char conf[260], rec[260];
+    snprintf(conf, sizeof conf, "%s/" TG_BACKPACK_ANALOG_CONF_FILE, TG_PATH_ANALOG_DIR);
+    snprintf(rec, sizeof rec, "%s/" TG_BACKPACK_ANALOG_REC_FILE, TG_PATH_ANALOG_DIR);
+    put(conf, "mode=1\n");
+    memset(w, 0, sizeof *w);
+    w->script = SCRIPT({ 1012000, MSP_RECORDING_STATE, { 1, 5, 0 }, 3 });
+    run_for(16000);
+    CHECK(w->said == 1 && !*file(rec), "not before the delay");
+    memset(w, 0, sizeof *w);
+    w->script = SCRIPT({ 1012000, MSP_RECORDING_STATE, { 1, 5, 0 }, 3 });
+    run_for(18000);
+    CHECK(!strcmp(file(rec), "on"), "after it");
+    memset(w, 0, sizeof *w);
+    w->script = SCRIPT({ 1012000, MSP_RECORDING_STATE, { 1, 5, 0 }, 3 }, { 1014000, MSP_RECORDING_STATE, { 0, 0, 0 }, 3 });
+    run_for(25000);
+    CHECK(!strcmp(file(rec), "off"), "a stop within it: no start after");
+    unlink(rec);
+    memset(w, 0, sizeof *w);
+    snprintf(g_blocked, sizeof g_blocked, "%s", rec);
+    CHECK(!mkdir(rec, 0755), rec);
+    unlink(g_log);
+    w->free_at = 1030000;
+    w->script = SCRIPT({ 1012000, MSP_RECORDING_STATE, { 1, 5, 0 }, 3 });
+    run_for(40000);
+    CHECK(w->said == 1 && strstr(file(g_log), "REC start: not passed on") && access(rec, F_OK), "a start that could not be passed on does not come much later");
 }
 
 /* The keeper of a run that ended so, in a process of its own; its exit status */
@@ -310,15 +445,6 @@ static void power_on(void) {
     CHECK(command("up") == 0 && running() && !*left(), "`up` is not the pilot's hand: nothing is remembered");
     CHECK(command("down") == 0 && !running() && !*left(), "nor is `down`");
 
-    /* the setting of earlier builds, until the mod is switched */
-    put(g_config, "bind_phrase=a test phrase\nstart_at_power_on=0\n");
-    CHECK(command("autostart") == 0 && !running(), "an earlier build's setting, off: not started");
-    put(g_config, "bind_phrase=a test phrase\nstart_at_power_on=1\n");
-    CHECK(command("autostart") == 0 && running() && !*left(), "on: started, and still nothing of the pilot's to remember");
-    CHECK(command("toggle") == 0 && !running() && !strcmp(left(), "off\n"), "switched off: remembered");
-    CHECK(command("autostart") == 0 && !running(), "and not started, whatever that setting says");
-    put(g_config, "bind_phrase=a test phrase\nstart_at_power_on=0\n");
-
     CHECK(command("toggle") == 0 && running() && left_on(), "switched on: remembered");
     listens();
     pid_t pid = running();
@@ -365,6 +491,7 @@ static void power_on(void) {
     CHECK(command("autostart") == 0 && !running(), "nor at any later power-on");
     CHECK(command("toggle") == 0 && running(), "by hand it is");
     listens();
+    for (int i = 0; i < 500 && strstr(file(g_status), "Not started"); i++) usleep(10000);     /* written right after */
     CHECK(!strstr(file(g_status), "Not started"), "and Home says how it goes");
     kill(running(), SIGKILL);
     CHECK(command("autostart") == 0 && running(), "once it has listened, by itself again");
@@ -380,8 +507,14 @@ int main(int argc, char **argv) {
     setenv("TG_DATA_DIR", ".", 1);
     app_paths();
     listening_run();
+    on_again();
+    radio_starts();
+    telemetry();
+    silence();
+    unwanted();
     trouble();
     channel();
+    rec_delay();
     keeping();
     start_mark();
     power_on();

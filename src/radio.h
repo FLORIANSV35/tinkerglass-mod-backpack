@@ -48,9 +48,6 @@ int radio_close(void);
  * something stayed. patient: for asking again and again: it does not wait for the lock, and another Wi-Fi must have
  * been gone for quiet_ms, so that one switched off and on is not met halfway */
 int radio_recover(const char *run, int patient);
-/* Diagnosis: the wiphy's modes, combinations and action frame sending, read only (a driver must be loaded: the mod
- * listening, or DJI's Wi-Fi). 0, or 1 */
-int radio_phy(FILE *out);
 /* Who has the radio when it is busy, for the page: the network mod, or else DJI's Wi-Fi */
 const char *radio_holder(void);
 

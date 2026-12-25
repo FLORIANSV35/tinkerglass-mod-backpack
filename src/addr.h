@@ -13,13 +13,15 @@
  * at the first answer and are not repeated: a receiver that hears the radio does not ask on, and the answers go to
  * every receiver on the UID. What differs: some asks go to everyone, so there are more of them, and they start again
  * when the radio's HT switch goes on, the moment from which the way matters, to notice one that stopped working.
- * The UID is asked first each time, so frames go back to the standard way as soon as it works. */
+ * The UID is asked first each time, so frames go back to the standard way as soon as it works. And a radio never heard is
+ * asked on, slowly: it may be switched on long after the mod, and its one "HT on" get lost. */
 typedef struct {
     int broadcast;      /* the way SET_PTR goes: the last one that was answered, or remembered */
     int confirmed;      /* it was answered */
     int probing;        /* an ask is out, sent to everyone if probe_bc */
     int probe_bc;
     int probes;         /* the asks since the start or the kick */
+    int heard;          /* the radio was, since the start */
     long long next;     /* the next ask, LLONG_MAX none */
     long long until;    /* the end of the wait for the one out */
 } addr_t;

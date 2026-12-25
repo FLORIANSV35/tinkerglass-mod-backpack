@@ -41,6 +41,4 @@ int wifi_send(int fd, const uint8_t *frame, size_t n, int ms);  /* waits at most
 /* words of the chip's memory at addr (ring_read_t); fd: points to the socket */
 int wifi_chip_read(void *fd, uint32_t addr, uint8_t *out, int words);
 
-/* radio_phy */
-int wifi_phy(FILE *out);
 #endif

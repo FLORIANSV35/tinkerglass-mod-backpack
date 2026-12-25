@@ -8,7 +8,7 @@
 
 static void ask_anew(addr_t *a, long long now) {
     a->probes = 0;
-    a->next = a->probing ? a->until : now;
+    a->next = now < a->until ? a->until : now;     /* what still comes answers the one before */
 }
 
 void addr_start(addr_t *a, int broadcast, long long now) {
@@ -20,7 +20,7 @@ void addr_start(addr_t *a, int broadcast, long long now) {
 int addr_probe(addr_t *a, long long now, int *bc) {
     if (a->probing && now >= a->until) {        /* nobody answered */
         a->probing = 0;
-        if (a->probes >= TG_BACKPACK_ADDR_PROBES) { a->confirmed = 0; a->next = LLONG_MAX; }
+        if (a->probes >= TG_BACKPACK_ADDR_PROBES) { a->confirmed = 0; a->next = a->heard ? LLONG_MAX : now + TG_BACKPACK_ADDR_SLOW_MS; }
     }
     if (a->probing || now < a->next) return 0;
     a->probing = 1;
@@ -33,6 +33,7 @@ int addr_probe(addr_t *a, long long now, int *bc) {
 }
 
 int addr_heard(addr_t *a, long long now) {
+    a->heard = 1;
     if (!a->probing || now >= a->until) return 0;      /* not an answer to an ask */
     const int changed = !a->confirmed || a->broadcast != a->probe_bc;
     a->broadcast = a->probe_bc;

@@ -107,6 +107,13 @@ static void espnow(void) {
     long_[sizeof long_ - 1] = 0;
     espnow_uid(long_, uid);
     CHECK(!memcmp(uid, UID_LONG, 6), "a phrase past one MD5 block");
+    static const uint8_t six[6] = { 18, 52, 86, 120, 154, 188 }, four[6] = { 0, 0, 86, 120, 154, 188 };
+    espnow_uid("18,52,86,120,154,188", uid);
+    CHECK(!memcmp(uid, six, 6), "a UID typed as numbers");
+    espnow_uid(" 86, 120,154 ,188 ", uid);
+    CHECK(!memcmp(uid, four, 6), "of four, with spaces");
+    static const char *const phrases[] = { "1,2,3", "1,2,3,4,5,6,7", "1,2,3,256", "1,2,3,4,", "1,2,,3,4", "1 2,3,4,5", "1,2,3,x", "1234", "", "," };
+    for (size_t i = 0; i < sizeof phrases / sizeof *phrases; i++) CHECK(!literal(phrases[i], uid), phrases[i]);
 
     uint8_t f[128], msg[32], other[6] = { 2, 2, 2, 2, 2, 2 };
     const uint8_t r5[] = { 36, 0 };
@@ -465,7 +472,7 @@ static void ringing(void) {
     CHECK(drain(&r, 1, UID_TEST, got) == 1 && got[0] == 'd', "and read every round from then on");
 
     land(a, other, 12, (const uint8_t *)"x", 1);
-    CHECK(drain(&r, 100, UID_TEST, got) == 0, "another pair's radio");
+    CHECK(drain(&r, 100, UID_TEST, got) == 0 && r.count.others == 1, "another pair's radio: counted once");
     for (int i = 0; i < 100; i++) {             /* long after it was first seen, the frame still lies in b */
         land(a, UID_TEST, 20 + i, (const uint8_t *)"e", 1);
         CHECK(drain(&r, 1, UID_TEST, got) == 1, "each new one");
@@ -671,11 +678,16 @@ static void addressing(const char *dir) {
     CHECK(addr_heard(&a, t + 10) == 1 && a.confirmed && a.broadcast, "answered: to everyone from now");
 
     addr_kick(&a, t + 20);
-    CHECK(addr_probe(&a, t + 20, &bc) == 1 && bc == 0 && a.broadcast, "next time the UID is asked first again");
+    CHECK(addr_probe(&a, t + 20, &bc) == 0 && addr_heard(&a, t + 20) == 0 && a.broadcast, "a second message of that answer is not the next one's");
+    t += TG_BACKPACK_ADDR_WAIT_MS;
+    CHECK(addr_probe(&a, t, &bc) == 1 && bc == 0 && a.broadcast, "next time the UID is asked first again");
     CHECK(addr_heard(&a, t + 30) == 1 && !a.broadcast, "and taken back once it answers");
 
     addr_start(&a, 1, t);
-    CHECK(asks(&a, &t, &to_all) == TG_BACKPACK_ADDR_PROBES && to_all == TG_BACKPACK_ADDR_PROBES / 3, "no radio: so many asks, then it waits, as a VRx does");
+    CHECK(asks(&a, &t, &to_all) > 300 && t > 3600000 && to_all > 100, "never heard: asked on, both ways");
+    CHECK(addr_heard(&a, t + 2000) == 0 && asks(&a, &t, &to_all) <= 1, "heard: no more");
+    addr_kick(&a, t);
+    CHECK(asks(&a, &t, &to_all) == TG_BACKPACK_ADDR_PROBES && to_all == TG_BACKPACK_ADDR_PROBES / 3, "heard once: so many asks, then it waits, as a VRx does");
     CHECK(a.broadcast && !a.confirmed, "in the way remembered");
     addr_kick(&a, t);
     CHECK(addr_probe(&a, t, &bc) == 1, "the HT switch going on asks at once");
