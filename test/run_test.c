@@ -433,6 +433,7 @@ static void power_on(void) {
     CHECK(command("autostart") == 0 && !running(), "nor at any later power-on");
     CHECK(command("toggle") == 0 && running(), "by hand it is");
     listens();
+    for (int i = 0; i < 500 && strstr(file(g_status), "Not started"); i++) usleep(10000);     /* written right after */
     CHECK(!strstr(file(g_status), "Not started"), "and Home says how it goes");
     kill(running(), SIGKILL);
     CHECK(command("autostart") == 0 && running(), "once it has listened, by itself again");
