@@ -684,7 +684,10 @@ static void addressing(const char *dir) {
     CHECK(addr_heard(&a, t + 30) == 1 && !a.broadcast, "and taken back once it answers");
 
     addr_start(&a, 1, t);
-    CHECK(asks(&a, &t, &to_all) == TG_BACKPACK_ADDR_PROBES && to_all == TG_BACKPACK_ADDR_PROBES / 3, "no radio: so many asks, then it waits, as a VRx does");
+    CHECK(asks(&a, &t, &to_all) > 300 && t > 3600000 && to_all > 100, "never heard: asked on, both ways");
+    CHECK(addr_heard(&a, t + 2000) == 0 && asks(&a, &t, &to_all) <= 1, "heard: no more");
+    addr_kick(&a, t);
+    CHECK(asks(&a, &t, &to_all) == TG_BACKPACK_ADDR_PROBES && to_all == TG_BACKPACK_ADDR_PROBES / 3, "heard once: so many asks, then it waits, as a VRx does");
     CHECK(a.broadcast && !a.confirmed, "in the way remembered");
     addr_kick(&a, t);
     CHECK(addr_probe(&a, t, &bc) == 1, "the HT switch going on asks at once");

@@ -93,15 +93,16 @@ Send VTx was pressed.
 The ask and its answer are ExpressLRS's own: what a VRx backpack sends as it starts (`RequestVTXPacket` in
 `Vrx_main.cpp`, Backpack 1.5.9) and what the TX backpack answers, its last VTx and HT packets (`SendCachedMSP` in
 `Tx_main.cpp`). As a VRx, the mod asks once a second until it is answered, and then no more; it asks once again each
-time the HT switch goes on. The radio sends a change of the switch once, without a repeat: should that one frame be
-lost, move the switch again, as with any ExpressLRS receiver. A channel in an answer that is the radio's last one is
+time the HT switch goes on. A radio not heard after ten asks is asked every ten seconds, until it is. The radio
+sends a change of the switch once, without a repeat: should that one frame be lost, move the switch again, as with
+any ExpressLRS receiver. A channel in an answer that is the radio's last one is
 not taken again, so a channel chosen on the goggles since stays.
 
 The same asks find how to reach the radio's backpack. Every ExpressLRS backpack sends to the UID, and so does the mod
 first, but TX backpacks do not all take the same frames: one tried on an ESP32 took both ways, and reports say some
 take only frames to the UID and others only frames to everyone. The radio answers an ask as soon as it holds a state,
 which it does once its HT switch has been sent: an answer says that way works. Two asks go to the UID, then one to
-everyone, and so on, at most ten; head tracking goes the way that was answered, and the log says which. The way is kept
+everyone, and so on; head tracking goes the way that was answered, and the log says which. The way is kept
 for the UID in `addressing` in the mod's data folder and used from the start next time, while the asks try the UID
 first again.
 

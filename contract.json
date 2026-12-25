@@ -62,10 +62,11 @@
     "hub_retry_ms": 1000
   },
   "backpack_addr": {
-    "$comment": "Which way frames reach the radio's backpack (src/addr.c): to the UID, as every ExpressLRS backpack sends, or to everyone, which some TX backpacks need. An ask for the radio's cached state (MSP_ELRS_REQU_VTX_PKT) answered within wait_ms says its way works. Asks go out every probe_ms, as a VRx's do, two to the UID and then one to everyone, until one is answered and at most probes of them: when the mod starts listening, and again when the radio's HT switch or the head tracking setting goes on. The way that worked is kept for the UID in file, in the mod's data directory.",
+    "$comment": "Which way frames reach the radio's backpack (src/addr.c): to the UID, as every ExpressLRS backpack sends, or to everyone, which some TX backpacks need. An ask for the radio's cached state (MSP_ELRS_REQU_VTX_PKT) answered within wait_ms says its way works. Asks go out every probe_ms, as a VRx's do, two to the UID and then one to everyone, until one is answered and at most probes of them: when the mod starts listening, and again when the radio's HT switch or the head tracking setting goes on. A radio not heard since the start is asked on every slow_ms. The way that worked is kept for the UID in file, in the mod's data directory.",
     "wait_ms": 300,
     "probe_ms": 1000,
     "probes": 10,
+    "slow_ms": 10000,
     "file": "addressing"
   },
   "backpack_ring": {
