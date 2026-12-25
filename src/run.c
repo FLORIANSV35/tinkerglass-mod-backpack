@@ -101,7 +101,6 @@ void run(void) {
     static addr_t addr;
     static long long answer_until;          /* what comes before this may answer the last ask */
     static msg_t_ last_cmd[MSG_OTHER + 1];      /* the radio's last command of each kind */
-    static int had[MSG_OTHER + 1];
     char addr_file[240];
     addr_where(addr_file, sizeof addr_file);
     ht_state_t ht_was = HT_OFF;
@@ -242,8 +241,8 @@ void run(void) {
             }
             /* an answer to an ask is the radio's cache: a command already acted on is not done again (the channel
              * chosen on the goggles since stays) */
-            const int cached = now_ms() < answer_until && m.kind <= MSG_OTHER && had[m.kind] && msg_same(&m, &last_cmd[m.kind]);
-            if (m.kind <= MSG_OTHER) { last_cmd[m.kind] = m; had[m.kind] = 1; }
+            const int cached = now_ms() < answer_until && msg_same(&m, &last_cmd[m.kind]);
+            last_cmd[m.kind] = m;
             if (cached) continue;
             const int repeated = msg_same(&m, &heard) && now_ms() - heard_at < TG_BACKPACK_RADIO_REPEAT_MS;
             heard = m;
