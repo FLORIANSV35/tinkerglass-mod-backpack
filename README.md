@@ -9,16 +9,14 @@ radio (TX backpack) ))) ESP-NOW ))) goggles' Wi-Fi ─► backpack ─► Analog
 ```
 
 Status: **beta.** On goggles (firmware 01.00.1600), with a RadioMaster TX16S MKII and Nomad, head tracking and the
-channel change work; the recording needs an Analog FPV that takes the request, which none published does yet; a race
-timer's OSD messages show on the picture and in the recording. The Wi-Fi changes hands with DJI's own and with the
-published Network mod (0.3.2) and back, also when both start at once (see
-[Sharing the Wi-Fi](#sharing-the-wi-fi-with-network-and-dji)). Not yet checked: long bursts of OSD lines, a power cycle.
+channel change work; the recording needs an Analog FPV that takes the request, which none published does yet. The
+Wi-Fi changes hands with DJI's own and with the published Network mod (0.3.2) and back, also when both start at once
+(see [Sharing the Wi-Fi](#sharing-the-wi-fi-with-network-and-dji)). Not yet checked: long bursts of OSD lines, a power cycle.
 
 ## Using it
 
-1. Install the mod. For the channel, REC and OSD also the Analog FPV mod (0.5 or 0.6): the channel works with any of
-   them; the recording and the text need an Analog FPV that reads `rec-toggle` and `osd` in its data folder, which the
-   published one does not yet (tinkerglass-org/tinkerglass-mod-analog pull requests 10 and 11).
+1. Install the mod. For the channel and REC also the Analog FPV mod: the channel works with any version; the recording
+   needs one that reads `rec-toggle` in its data folder, which the published one (0.9.0) does not yet.
 2. Give it the radio's ExpressLRS bind phrase in the tinkerglass web app (or with `tg config`): the goggles show
    text settings but have no keyboard to type one.
 3. The mod listens while the goggles' own Wi-Fi and the Network mod are off: when one of them starts, it steps aside,
@@ -29,7 +27,7 @@ published Network mod (0.3.2) and back, also when both start at once (see
 |---|---|
 | VTX Administrator > **Send VTx** | The analog channel changes. With analog off it is kept for the next time |
 | The DVR switch | Analog FPV is asked to start or stop recording, while analog is on. **Its published versions do not take this yet**: support is pending in [tinkerglass-mod-analog#10](https://github.com/tinkerglass-org/tinkerglass-mod-analog/pull/10), and until then nothing is recorded. Home and the log say only that the request was passed on. A "stop" the radio did not start is ignored: it says one as it boots |
-| ExpressLRS OSD messages | Text from a race timer's ExpressLRS backpack (lap times and the like; Backpack's `Timer_main.cpp`), not from the radio: it shows over the analog picture, and in its recordings, until it is cleared or the mod is off. Without a timer it does nothing |
+| ExpressLRS OSD messages | Text from a race timer's ExpressLRS backpack (lap times and the like; Backpack's `Timer_main.cpp`), not from the radio: no published Analog FPV shows it |
 
 Channels outside 5470 to 5969 MHz (band L1 to L4) are refused: the goggles' radio does not take them.
 
@@ -53,8 +51,9 @@ under way. The setting **Start at power-on** of earlier builds counts until the 
 
 ## Head tracking
 
-The goggles send the head's movement to the radio as ExpressLRS's own head trackers do (HDZero and the like), so a
-radio set up for those works as it is, with DJI digital as with analog.
+The goggles send the head's movement to the radio as ExpressLRS's own head trackers do (`module_base.cpp`: pan, roll,
+tilt), so a radio set up for those works as it is, with DJI digital as with analog. HDZero's Goggle 1 and 2 send pan,
+tilt, roll: coming from those, swap TR2 and TR3.
 
 | On the radio (ExpressLRS Lua > Backpack) | |
 |---|---|
@@ -83,8 +82,8 @@ Only what is particular to this mod; the rest is as for any ExpressLRS head trac
 On the goggles: **Mods > ELRS Backpack**, the **Head tracking** setting (on by default) and **Recenter** (straight
 ahead is where you look now). Home says **Head tracking** while it sends.
 
-Nothing is sent unless the radio's HT switch is on. When the goggles' motion sensor is quiet for 200 ms, the mod is
-switched off or the radio is lost, the sending stops: it never repeats an old position. The radio lets go of the
+Nothing is sent unless the radio's HT switch is on. When the goggles' motion sensor is quiet for 200 ms or the mod is
+switched off, the sending stops: it never repeats an old position. The radio lets go of the
 channels a second after the last one. The motion sensor runs only while head tracking is sent.
 
 As it starts listening, the mod asks the radio's backpack for what it keeps (`MSP_ELRS_REQU_VTX_PKT`): the state of

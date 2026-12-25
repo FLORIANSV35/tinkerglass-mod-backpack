@@ -4,8 +4,8 @@
   "id": "backpack",
   "name": "ELRS Backpack",
   "version": "0.3.2",
-  "summary": "Head tracking to the radio, and the radio's VTx channel, DVR switch and OSD messages, over the goggles' own Wi-Fi.",
-  "description": "The goggles and an ExpressLRS radio talk over the goggles' own Wi-Fi, with nothing to plug in: set the radio's bind phrase once in the tinkerglass web app. Head tracking: while the radio's HT switch is on (ExpressLRS Lua > Backpack > HT Enable), the goggles send the head's movement to the radio, which hands it to EdgeTX's trainer inputs or to AUX channels, as ExpressLRS's own head trackers do; turning the switch on recenters. With the Analog FPV mod also: VTX Administrator's Send VTx changes the analog channel, the radio's DVR switch asks it to record (once Analog FPV takes that), and ExpressLRS OSD messages (a race timer's, say) show over the analog picture. It shares the Wi-Fi: when the goggles' own Wi-Fi or the Network mod starts, it steps aside, and it listens again once they stop.",
+  "summary": "Head tracking to the radio, and the radio's VTx channel and DVR switch, over the goggles' own Wi-Fi.",
+  "description": "The goggles and an ExpressLRS radio talk over the goggles' own Wi-Fi, with nothing to plug in: set the radio's bind phrase once in the tinkerglass web app. Head tracking: while the radio's HT switch is on (ExpressLRS Lua > Backpack > HT Enable), the goggles send the head's movement to the radio, which hands it to EdgeTX's trainer inputs or to AUX channels, as ExpressLRS's own head trackers do; turning the switch on recenters. With the Analog FPV mod also: VTX Administrator's Send VTx changes the analog channel, and the radio's DVR switch asks it to record (once Analog FPV takes that). It shares the Wi-Fi: when the goggles' own Wi-Fi or the Network mod starts, it steps aside, and it listens again once they stop.",
   "images": [
     "docs/screenshots/settings1.png",
     "docs/screenshots/home.png"
@@ -37,7 +37,7 @@
     "takes the goggles' Wi-Fi: loads a copy of DJI's driver with its logging turned off (its log level, and the two calls that log every frame sent, made no-ops; only if the file matches what is expected), holds channel 1 as a hidden access point nobody can join, and reads the received frames from the Wi-Fi chip's memory with the driver's factory command",
     "creates /data/misc/wifi/wifi_board_config.ini from DJI's board file when it is missing, as the Network mod does: the driver reads it as it loads; nothing else on the goggles' system is changed",
     "sends the head's movement (from the goggles' motion sensor, through core.hub) to the radio's backpack 50 times a second, only while the radio's HT switch is on",
-    "with the Analog FPV mod: tunes its channel and asks it to start or stop recording when the radio says so, and draws the radio's OSD messages over the analog picture",
+    "with the Analog FPV mod: tunes its channel and asks it to start or stop recording when the radio says so",
     "left on, it is on again after a power-off: a small library in the goggles' UI asks the menu to start the mod once the UI runs. Left off, it stays off"
   ],
   "build": {
@@ -109,7 +109,7 @@
         "Custom"
       ],
       "live": true,
-      "help": "With the Analog FPV mod: the radio sets the VTx channel, asks for REC and shows OSD messages. Custom: choose each."
+      "help": "With the Analog FPV mod: the radio sets the VTx channel and asks for REC. Custom: choose each."
     },
     "channel": {
       "type": "bool",
