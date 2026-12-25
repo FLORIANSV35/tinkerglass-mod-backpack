@@ -136,6 +136,8 @@ void run(void) {
                 waiting = 0;
                 espnow_uid(phrase, uid);
                 *said = *last = 0;              /* its words */
+                heard.kind = MSG_NONE;          /* and commands */
+                memset(last_cmd, 0, sizeof last_cmd);
                 radio_rec = 0;                  /* and another radio's recording */
                 due = 0;
                 ht_switch(ht_sw = -1);          /* and its head tracking */

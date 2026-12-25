@@ -48,12 +48,13 @@ static struct {
 } *w;
 
 static void put(const char *path, const char *text);
+static void tune(void);
 long long now_ms(void) { return w->now; }
 static void pass(int ms) {
     w->now += ms > 0 ? ms : 1;
     if (w->kill_at && w->now >= w->kill_at) raise(SIGKILL);
     if (w->now >= w->end) g_stop = 1;
-    if (w->rephrase_at && w->now >= w->rephrase_at) { w->rephrase_at = 0; put(g_config, "head_tracking=1\nbind_phrase=another\n"); }
+    if (w->rephrase_at && w->now >= w->rephrase_at) { w->rephrase_at = 0; put(g_config, "head_tracking=1\nbind_phrase=another\n"); tune(); }
 }
 void nap_ms(int ms) { pass(ms); }
 
@@ -255,6 +256,13 @@ static void channel(void) {
     w->rephrase_at = 1005000;
     run_for(8000);
     CHECK(strstr(file(g_status), "Waiting"), "another phrase: a radio not heard yet");
+    put(g_config, "head_tracking=1\nbind_phrase=a test phrase\n");
+    memset(w, 0, sizeof *w);
+    w->script = SCRIPT({ 1003000, MSP_SET_VTX_CONFIG, { 36, 0 }, 2 });
+    w->rephrase_at = 1005000;
+    w->answer_open = 2;
+    run_for(8000);
+    CHECK(!w->answer_open && strstr(file(conf), "band=R\nchannel=4\n"), "its first answer is news, also if it is what the other radio said");
     put(g_config, "head_tracking=1\nbind_phrase=a test phrase\n");
 
     memset(w, 0, sizeof *w);
