@@ -41,6 +41,7 @@ static struct {
     int ht_switch, open_now;
     int opening;                        /* how long an open takes */
     long long lost_at;                  /* the Wi-Fi goes, and the pilot tunes to another channel */
+    long long free_at;                  /* the request for a recording can be written again */
     int answer_open;                    /* after this open the first ask is answered with the last Send VTx */
     int left_for;                       /* radio_recover: how many times there is still something to wait for */
     const struct { long long at; uint16_t function; uint8_t data[4]; int size; } *script;
@@ -49,11 +50,13 @@ static struct {
 
 static void put(const char *path, const char *text);
 static void tune(void);
+static char g_blocked[260];
 long long now_ms(void) { return w->now; }
 static void pass(int ms) {
     w->now += ms > 0 ? ms : 1;
     if (w->kill_at && w->now >= w->kill_at) raise(SIGKILL);
     if (w->now >= w->end) g_stop = 1;
+    if (w->free_at && w->now >= w->free_at) { w->free_at = 0; rmdir(g_blocked); }
     if (w->rephrase_at && w->now >= w->rephrase_at) { w->rephrase_at = 0; put(g_config, "head_tracking=1\nbind_phrase=another\n"); tune(); }
 }
 void nap_ms(int ms) { pass(ms); }
@@ -293,6 +296,14 @@ static void rec_delay(void) {
     run_for(25000);
     CHECK(!strcmp(file(rec), "off"), "a stop within it: no start after");
     unlink(rec);
+    memset(w, 0, sizeof *w);
+    snprintf(g_blocked, sizeof g_blocked, "%s", rec);
+    CHECK(!mkdir(rec, 0755), rec);
+    unlink(g_log);
+    w->free_at = 1030000;
+    w->script = SCRIPT({ 1012000, MSP_RECORDING_STATE, { 1, 5, 0 }, 3 });
+    run_for(40000);
+    CHECK(w->said == 1 && strstr(file(g_log), "REC start: not passed on") && access(rec, F_OK), "a start that could not be passed on does not come much later");
 }
 
 /* The keeper of a run that ended so, in a process of its own; its exit status */

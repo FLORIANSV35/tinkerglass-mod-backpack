@@ -150,8 +150,8 @@ void run(void) {
         }
         if (due && now >= due) {
             due = 0;
-            if (from_radio("record")) {                 /* not turned off since it was asked */
-                if (act_record(TG_PATH_ANALOG_DIR, due_rec, said, sizeof said)) due = now + TG_BACKPACK_RADIO_RETRY_MS;
+            if (from_radio("record")) {                 /* not turned off since it was asked. Only a stop is tried again */
+                if (act_record(TG_PATH_ANALOG_DIR, due_rec, said, sizeof said)) due = due_rec ? 0 : now + TG_BACKPACK_RADIO_RETRY_MS;
                 else radio_rec = due_rec;
                 if (strcmp(said, last)) {
                     say("%s", said);
