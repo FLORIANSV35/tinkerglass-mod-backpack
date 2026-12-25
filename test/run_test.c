@@ -178,6 +178,12 @@ static void trouble(void) {
     w->busy_until_open = 2;
     run_for(60000);
     CHECK(w->opens == 3 && w->closes == 1, "in use by another Wi-Fi: tried until it is free");
+    CHECK(strstr(file(g_status), "Waiting") && strstr(file(g_status), "HT switch"), "nothing heard: Home says what to do");
+    memset(w, 0, sizeof *w);
+    w->fails = 1 << 30;
+    run_for(60000);
+    CHECK(strstr(file(g_status), "Wi-Fi failed"), "Home does not blame the radio");
+    starting_mark(g_data, 0);
 
     memset(w, 0, sizeof *w);
     w->lost = -1;

@@ -158,7 +158,7 @@
     "order": 26,
     "glyph": "signal",
     "idle": "Off",
-    "hint": "Set the bind phrase in the web app",
+    "hint": "Switch it on",
     "card": true,
     "footer": "Backpack",
     "logs": [

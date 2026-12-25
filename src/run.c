@@ -74,7 +74,7 @@ static void listening(const char *said, int ht_switch_now) {
     }
     if (*said || ht_switch_now >= 0)
         status("green", "Ready", *said ? said : ht_state() == HT_OFF ? "Head tracking is off" : "The radio is there");
-    else status("green", "Waiting", "Switch the radio on");
+    else status("green", "Waiting", "Flip the radio's HT switch, or check the phrase");
 }
 
 static const char *ht_words(ht_state_t s) {
@@ -166,7 +166,7 @@ void run(void) {
                 start_under_way();          /* also one that changed nothing (no lock, say): it did not come to listen */
                 say("%s", err);
                 if (++failures >= TG_BACKPACK_RADIO_TRIES) say("given up: switch the mod off and on to try again");
-                status("red", "No radio", err);
+                status("red", "Wi-Fi failed", err);
             } else {
                 start_over();
                 g_listened = 1;
