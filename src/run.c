@@ -93,10 +93,10 @@ void run(void) {
     static uint8_t frame[RING_FRAME], uid[6];
     char phrase[96] = "", now_phrase[96], said[96] = "", last[96] = "", err[160];
     static osd_t osd;
-    int open_ = 0, failures = 0, waiting = 0, radio_rec = 0, show_osd = 0, texts = 0;
+    int open_ = 0, failures = 0, waiting = 0, radio_rec = 0, due_rec = 0, show_osd = 0, texts = 0;
     msg_t_ heard = { .kind = MSG_NONE };
     long long heard_at = 0;
-    long long due = 0, retry = 0, reread = 0, burst = 0;      /* due: a delayed stop of the recording */
+    long long due = 0, retry = 0, reread = 0, burst = 0;      /* due: a delayed start or stop (due_rec) of the recording */
     int ht_on = 0, ht_sw = -1;
     static addr_t addr;
     static long long answer_until;          /* what comes before this may answer the last ask */
@@ -143,8 +143,8 @@ void run(void) {
         if (due && now >= due) {
             due = 0;
             if (from_radio("record")) {                 /* not turned off since it was asked */
-                if (act_record(TG_PATH_ANALOG_DIR, 0, said, sizeof said)) due = now + TG_BACKPACK_RADIO_RETRY_MS;
-                else radio_rec = 0;
+                if (act_record(TG_PATH_ANALOG_DIR, due_rec, said, sizeof said)) due = now + TG_BACKPACK_RADIO_RETRY_MS;
+                else radio_rec = due_rec;
                 if (strcmp(said, last)) {
                     say("%s", said);
                     if (open_) listening(said, ht_sw);                  /* else Home says why there is no radio */
@@ -250,9 +250,10 @@ void run(void) {
             if (repeated) continue;
             if (m.kind == MSG_CHANNEL && from_radio("channel") && analog()) act_channel(TG_PATH_ANALOG_DIR, &m, said, sizeof said);
             else if (m.kind == MSG_RECORD && from_radio("record") && analog() && act_record_wanted(&radio_rec, m.record)) {
-                if (!m.record && m.delay_s) {
+                due_rec = m.record;
+                if (m.delay_s) {
                     due = now_ms() + m.delay_s * 1000LL;
-                    snprintf(said, sizeof said, "REC stop to Analog FPV in %d s", m.delay_s);
+                    snprintf(said, sizeof said, "REC %s to Analog FPV in %d s", m.record ? "start" : "stop", m.delay_s);
                 } else {
                     due = 0;
                     if (act_record(TG_PATH_ANALOG_DIR, m.record, said, sizeof said)) {

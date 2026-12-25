@@ -209,6 +209,27 @@ static void channel(void) {
     CHECK(strstr(file(conf), "band=R\nchannel=4\n"), "Send VTx tunes analog");
 }
 
+/* The DVR switch with a start delay of 5 s, and a stop within it */
+static void rec_delay(void) {
+    char conf[260], rec[260];
+    snprintf(conf, sizeof conf, "%s/" TG_BACKPACK_ANALOG_CONF_FILE, TG_PATH_ANALOG_DIR);
+    snprintf(rec, sizeof rec, "%s/" TG_BACKPACK_ANALOG_REC_FILE, TG_PATH_ANALOG_DIR);
+    put(conf, "mode=1\n");
+    memset(w, 0, sizeof *w);
+    w->script = SCRIPT({ 1012000, MSP_RECORDING_STATE, { 1, 5, 0 }, 3 });
+    run_for(16000);
+    CHECK(w->said == 1 && !*file(rec), "not before the delay");
+    memset(w, 0, sizeof *w);
+    w->script = SCRIPT({ 1012000, MSP_RECORDING_STATE, { 1, 5, 0 }, 3 });
+    run_for(18000);
+    CHECK(!strcmp(file(rec), "on"), "after it");
+    memset(w, 0, sizeof *w);
+    w->script = SCRIPT({ 1012000, MSP_RECORDING_STATE, { 1, 5, 0 }, 3 }, { 1014000, MSP_RECORDING_STATE, { 0, 0, 0 }, 3 });
+    run_for(25000);
+    CHECK(!strcmp(file(rec), "off"), "a stop within it: no start after");
+    unlink(rec);
+}
+
 /* The keeper of a run that ended so, in a process of its own; its exit status */
 static int kept(int killed, int left_for, int another_up) {
     memset(w, 0, sizeof *w);
@@ -423,6 +444,7 @@ int main(int argc, char **argv) {
     telemetry();
     trouble();
     channel();
+    rec_delay();
     keeping();
     start_mark();
     power_on();
