@@ -34,7 +34,7 @@ static int failed;
 
 static struct {
     long long now, end, kill_at;        /* the run is stopped at end, or killed at kill_at (0 never) */
-    int opens, closes, asks, recovers, switches;
+    int opens, closes, asks, recovers, switches, recenters;
     int busy_until_open, lost;          /* the first opens find the Wi-Fi in use; radio_receive says so once */
     int fails, dies, stops;             /* so many opens fail; the next one crashes, or is stopped by a SIGTERM */
     int ht_switch, open_now;
@@ -91,7 +91,7 @@ int ht_start(void) { return 0; }
 void ht_stop(void) {}
 void ht_set(int setting, int radio_up) { (void)setting; (void)radio_up; }
 void ht_switch(int on) { if (on != w->ht_switch) w->switches++; w->ht_switch = on; }
-void ht_recenter(void) {}
+void ht_recenter(void) { w->recenters++; }
 ht_state_t ht_state(void) { return HT_IDLE; }
 int ht_recentered(void) { return 0; }
 
@@ -139,6 +139,22 @@ static void listening_run(void) {
     /* unanswered ones at the start, a second apart, and again at each time the switch goes on */
     CHECK(w->asks >= 7 && w->asks <= 10, "the radio was asked for its state, as often as a receiver asks");
     CHECK(strstr(file(g_log), "HT switch is off") && strstr(file(g_log), "down"), "the log has it");
+}
+
+/* The radio is switched off with its HT switch on, which it cannot say, and on again: a second "on" */
+static void on_again(void) {
+    memset(w, 0, sizeof *w);
+    w->script = SCRIPT({ 1012000, MSP_ELRS_SET_HEAD_TRACKING, { 1 }, 1 }, { 1040000, MSP_ELRS_SET_HEAD_TRACKING, { 1 }, 1 });
+    run_for(30000);
+    const int first = w->recenters;
+    memset(w, 0, sizeof *w);
+    w->script = SCRIPT({ 1012000, MSP_ELRS_SET_HEAD_TRACKING, { 1 }, 1 }, { 1040000, MSP_ELRS_SET_HEAD_TRACKING, { 1 }, 1 });
+    run_for(50000);
+    CHECK(w->said == 2 && w->recenters == first + 1, "a second \"on\" recenters again");
+    memset(w, 0, sizeof *w);
+    w->script = SCRIPT({ 1000100, MSP_ELRS_SET_HEAD_TRACKING, { 1 }, 1 });
+    run_for(5000);
+    CHECK(w->said == 1 && !w->recenters, "an answer does not");
 }
 
 static void trouble(void) {
@@ -380,6 +396,7 @@ int main(int argc, char **argv) {
     setenv("TG_DATA_DIR", ".", 1);
     app_paths();
     listening_run();
+    on_again();
     trouble();
     channel();
     keeping();

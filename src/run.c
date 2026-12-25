@@ -234,6 +234,7 @@ void run(void) {
                 if (m.enabled != ht_sw) say("the radio's HT switch is %s", m.enabled ? "on" : "off");
                 /* it has a state to answer with now. An answer that says so has just shown that the way works */
                 if (ht_on && m.enabled && ht_sw != 1 && now_ms() >= answer_until) addr_kick(&addr, now_ms());
+                if (m.enabled && now_ms() >= answer_until) ht_recenter();   /* as ExpressLRS: at each "on", not at an answer */
                 ht_switch(ht_sw = m.enabled);
                 continue;
             }
