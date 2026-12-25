@@ -671,7 +671,9 @@ static void addressing(const char *dir) {
     CHECK(addr_heard(&a, t + 10) == 1 && a.confirmed && a.broadcast, "answered: to everyone from now");
 
     addr_kick(&a, t + 20);
-    CHECK(addr_probe(&a, t + 20, &bc) == 1 && bc == 0 && a.broadcast, "next time the UID is asked first again");
+    CHECK(addr_probe(&a, t + 20, &bc) == 0 && addr_heard(&a, t + 20) == 0 && a.broadcast, "a second message of that answer is not the next one's");
+    t += TG_BACKPACK_ADDR_WAIT_MS;
+    CHECK(addr_probe(&a, t, &bc) == 1 && bc == 0 && a.broadcast, "next time the UID is asked first again");
     CHECK(addr_heard(&a, t + 30) == 1 && !a.broadcast, "and taken back once it answers");
 
     addr_start(&a, 1, t);

@@ -157,6 +157,14 @@ static void on_again(void) {
     CHECK(w->said == 1 && !w->recenters, "an answer does not");
 }
 
+/* The radio starts while it is asked: its own first "on", right after an ask to everyone, answers nothing */
+static void radio_starts(void) {
+    memset(w, 0, sizeof *w);
+    w->script = SCRIPT({ 1002100, MSP_ELRS_SET_HEAD_TRACKING, { 1 }, 1 });
+    run_for(8000);
+    CHECK(w->said == 1 && w->asks > 5, "it is still asked which way works");
+}
+
 static void trouble(void) {
     memset(w, 0, sizeof *w);
     w->busy_until_open = 2;
@@ -397,6 +405,7 @@ int main(int argc, char **argv) {
     app_paths();
     listening_run();
     on_again();
+    radio_starts();
     trouble();
     channel();
     keeping();

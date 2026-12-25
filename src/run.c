@@ -232,8 +232,8 @@ void run(void) {
             }
             if (m.kind == MSG_HEAD_TRACKING) {      /* a state, not a command: never a repeat to drop */
                 if (m.enabled != ht_sw) say("the radio's HT switch is %s", m.enabled ? "on" : "off");
-                /* it has a state to answer with now. An answer that says so has just shown that the way works */
-                if (ht_on && m.enabled && ht_sw != 1 && now_ms() >= answer_until) addr_kick(&addr, now_ms());
+                /* it has a state to answer with now. Also when this seems an answer: the radio may just have started */
+                if (ht_on && m.enabled && ht_sw != 1) addr_kick(&addr, now_ms());
                 if (m.enabled && now_ms() >= answer_until) ht_recenter();   /* as ExpressLRS: at each "on", not at an answer */
                 ht_switch(ht_sw = m.enabled);
                 continue;

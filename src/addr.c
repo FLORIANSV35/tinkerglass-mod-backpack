@@ -8,7 +8,7 @@
 
 static void ask_anew(addr_t *a, long long now) {
     a->probes = 0;
-    a->next = a->probing ? a->until : now;
+    a->next = now < a->until ? a->until : now;     /* what still comes answers the one before */
 }
 
 void addr_start(addr_t *a, int broadcast, long long now) {
