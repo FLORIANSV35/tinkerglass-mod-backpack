@@ -127,7 +127,6 @@ int main(int argc, char **argv) {
         if (!pid) { fprintf(stderr, "backpack: not running\n"); return 1; }
         return kill(pid, SIGUSR1) ? 1 : 0;
     }
-    if (!strcmp(cmd, "phy")) return radio_phy(stdout);
-    fprintf(stderr, "usage: backpack up|down|toggle|autostart|recenter|phy\n");
+    fprintf(stderr, "usage: backpack up|down|toggle|autostart|recenter\n");
     return 2;
 }

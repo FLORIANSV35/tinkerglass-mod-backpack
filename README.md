@@ -225,13 +225,6 @@ Tried on the authors' goggles (firmware 01.00.1600):
 Not tried: a power-off with the mod left on, long bursts of OSD lines, and, since 0.2.0, the recording and the OSD
 messages. Host tests: `test/`.
 
-## Diagnosis
-
-On the goggles' shell (`adb shell`, the mod's binary under its install directory):
-
-- `backpack phy`: the Wi-Fi's modes, interface combinations and whether each mode may send action frames, read
-  only, as `iw list` shows them. A driver must be loaded: the mod listening, or DJI's Wi-Fi on.
-
 ## Build and test
 
 Put this folder under `mods-external/` of a tinkerglass checkout (see the platform's `docs/dev.md`, "Local mod

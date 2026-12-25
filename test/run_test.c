@@ -73,7 +73,6 @@ int radio_close(void) { w->closes++; w->open_now = 0; return 0; }
 int radio_recover(const char *run, int patient) { (void)run; (void)patient; w->recovers++; return w->left_for-- > 0 ? RADIO_BUSY : 0; }
 void radio_cancel(void) {}
 int radio_events(void) { return 1; }
-int radio_phy(FILE *out) { (void)out; return 0; }
 ring_count_t radio_count(void) { return (ring_count_t){ .heard = (unsigned)w->said }; }
 void radio_address(int broadcast) { (void)broadcast; }
 int radio_send_to(const uint8_t *msp, size_t n, int broadcast) { (void)msp; (void)n; (void)broadcast; w->asks++; return 0; }

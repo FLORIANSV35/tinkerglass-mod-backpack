@@ -106,7 +106,6 @@ int wifi_chip_read(void *fd, uint32_t addr, uint8_t *out, int words) {
     memset(out, 0, 4 * (size_t)words);
     return wifi_there() && w->up ? 0 : -1;
 }
-int wifi_phy(FILE *out) { (void)out; return 0; }
 
 static int marked(void) {
     char p[260];
