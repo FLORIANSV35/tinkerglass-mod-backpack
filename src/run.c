@@ -159,8 +159,8 @@ void run(void) {
             }
         }
         if (*phrase && !open_ && failures < TG_BACKPACK_RADIO_TRIES && now >= retry) {
-            retry = now + TG_BACKPACK_RADIO_RETRY_MS;
             const int rc = radio_open(uid, g_run, err, sizeof err);
+            retry = now_ms() + TG_BACKPACK_RADIO_RETRY_MS;
             if (rc == RADIO_BUSY) {
                 if (!waiting) say("the goggles' Wi-Fi is in use");
                 waiting = 1;
@@ -182,6 +182,7 @@ void run(void) {
                 start_addr(&addr, addr_file, uid, now);
                 say("listening on channel 1; another Wi-Fi is noticed %s", radio_events() ? "by events" : "by looking for it");
                 listening(said, ht_sw);
+                continue;                       /* that took a while: the first ask with the time as it is now */
             }
         }
         osd_due(&osd, now);

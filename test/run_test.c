@@ -39,6 +39,9 @@ static struct {
     int busy_until_open, lost;          /* the first opens find the Wi-Fi in use; radio_receive says so once */
     int fails, dies, stops;             /* so many opens fail; the next one crashes, or is stopped by a SIGTERM */
     int ht_switch, open_now;
+    int opening;                        /* how long an open takes */
+    long long lost_at;                  /* the Wi-Fi goes, and the pilot tunes to another channel */
+    int answer_open;                    /* after this open the first ask is answered with the last Send VTx */
     int left_for;                       /* radio_recover: how many times there is still something to wait for */
     const struct { long long at; uint16_t function; uint8_t data[4]; int size; } *script;
     int said, said_before;              /* before the last open: not counted any more */
@@ -54,11 +57,21 @@ static void pass(int ms) {
 }
 void nap_ms(int ms) { pass(ms); }
 
+/* The channel chosen on the goggles */
+static void tune(void) {
+    char conf[260];
+    snprintf(conf, sizeof conf, "%s/" TG_BACKPACK_ANALOG_CONF_FILE, TG_PATH_ANALOG_DIR);
+    put(conf, "mode=0\nband=E\nchannel=5\nfreq_mhz=5905\n");
+}
+
 static int (*before_change)(void);
 void radio_before_change(int (*fn)(void)) { before_change = fn; }
 
+static uint8_t g_uid[6];
 int radio_open(const uint8_t uid[6], const char *run, char *err, size_t n) {
-    (void)uid; (void)run;
+    (void)run;
+    memcpy(g_uid, uid, sizeof g_uid);
+    if (w->opening) pass(w->opening);
     snprintf(err, n, "pretended");
     w->opens++;
     if (w->busy_until_open >= w->opens) return RADIO_BUSY;
@@ -82,6 +95,12 @@ int radio_receive(uint8_t *frame, int ms) {
     CHECK(w->open_now, "only an open radio is read");
     pass(ms < 60 ? ms : 60);
     if (w->lost) { const int rc = w->lost; w->lost = 0; return rc; }
+    if (w->lost_at && w->now >= w->lost_at) { w->lost_at = 0; tune(); return -1; }
+    if (w->answer_open && w->opens == w->answer_open) {
+        uint8_t vtx[32];
+        w->answer_open = 0;
+        return (int)espnow_frame(frame, RING_FRAME, g_uid, g_uid, vtx, msg_command(vtx, MSP_SET_VTX_CONFIG, (const uint8_t[]){ 36, 0 }, 2));
+    }
     if (!w->script || !w->script[w->said].at || w->now < w->script[w->said].at) return 0;
     uint8_t uid[6], packet[32];
     espnow_uid("a test phrase", uid);
@@ -237,6 +256,14 @@ static void channel(void) {
     run_for(8000);
     CHECK(strstr(file(g_status), "Waiting"), "another phrase: a radio not heard yet");
     put(g_config, "head_tracking=1\nbind_phrase=a test phrase\n");
+
+    memset(w, 0, sizeof *w);
+    w->script = SCRIPT({ 1003000, MSP_SET_VTX_CONFIG, { 36, 0 }, 2 });
+    w->opening = 1000;
+    w->lost_at = 1006000;
+    w->answer_open = 2;
+    run_for(12000);
+    CHECK(w->opens == 2 && !w->answer_open && strstr(file(conf), "band=E\nchannel=5\n"), "a slow open: the first answer is still one, the pilot's channel stays");
 }
 
 /* The DVR switch with a start delay of 5 s, and a stop within it */
