@@ -77,7 +77,7 @@ static void listening(const char *said, int ht_switch_now) {
     default:
         break;
     }
-    if (*said || ht_switch_now >= 0)
+    if (*said || ht_switch_now >= 0 || radio_count().heard)
         status("green", "Ready", *said ? said : ht_state() == HT_OFF ? "Head tracking is off" : "The radio is there");
     else status("green", "Waiting", "Flip the radio's HT switch, or check the phrase");
 }

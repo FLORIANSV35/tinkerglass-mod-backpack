@@ -41,7 +41,7 @@ static struct {
     int ht_switch, open_now;
     int left_for;                       /* radio_recover: how many times there is still something to wait for */
     const struct { long long at; uint16_t function; uint8_t data[4]; int size; } *script;
-    int said;
+    int said, said_before;              /* before the last open: not counted any more */
 } *w;
 
 static void put(const char *path, const char *text);
@@ -67,13 +67,14 @@ int radio_open(const uint8_t uid[6], const char *run, char *err, size_t n) {
     if (w->stops) { raise(SIGTERM); return -1; }
     if (w->fails > 0) { w->fails--; return -1; }
     w->open_now = 1;
+    w->said_before = w->said;
     return 0;
 }
 int radio_close(void) { w->closes++; w->open_now = 0; return 0; }
 int radio_recover(const char *run, int patient) { (void)run; (void)patient; w->recovers++; return w->left_for-- > 0 ? RADIO_BUSY : 0; }
 void radio_cancel(void) {}
 int radio_events(void) { return 1; }
-ring_count_t radio_count(void) { return (ring_count_t){ .heard = (unsigned)w->said }; }
+ring_count_t radio_count(void) { return (ring_count_t){ .heard = (unsigned)(w->said - w->said_before) }; }
 void radio_address(int broadcast) { (void)broadcast; }
 int radio_send_to(const uint8_t *msp, size_t n, int broadcast) { (void)msp; (void)n; (void)broadcast; w->asks++; return 0; }
 const char *radio_holder(void) { return "Somebody"; }
@@ -182,6 +183,18 @@ static void silence(void) {
     run_for(60000);
     const char *const first = strstr(file(g_log), "heard 0 frames from the radio"), *const last = first ? strstr(first + 1, "heard 0 frames") : NULL;
     CHECK(last && !strstr(last + 1, "heard 0 frames"), "said once while listening and once at the end");
+}
+
+/* What the radio says is not wanted, but it is there */
+static void unwanted(void) {
+    put(g_config, "head_tracking=1\nanalog=Off\nbind_phrase=a test phrase\n");
+    memset(w, 0, sizeof *w);
+    w->script = SCRIPT({ 1012000, MSP_SET_VTX_CONFIG, { 36, 0 }, 2 });
+    run_for(11000);
+    CHECK(strstr(file(g_status), "Waiting"), "not heard yet");
+    run_for(16000);
+    CHECK(strstr(file(g_status), "The radio is there"), "heard: Home says so");
+    put(g_config, "head_tracking=1\nbind_phrase=a test phrase\n");
 }
 
 static void trouble(void) {
@@ -452,6 +465,7 @@ int main(int argc, char **argv) {
     radio_starts();
     telemetry();
     silence();
+    unwanted();
     trouble();
     channel();
     rec_delay();
