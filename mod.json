@@ -147,7 +147,7 @@
       "default": "",
       "secret": true,
       "live": true,
-      "help": "The radio's ExpressLRS bind phrase, the one set in ExpressLRS Configurator."
+      "help": "The radio's ExpressLRS bind phrase, or its UID as numbers with commas."
     }
   },
   "page": {

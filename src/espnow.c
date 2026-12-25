@@ -49,7 +49,28 @@ static void md5(const uint8_t *in, size_t n, uint8_t out[16]) {
     for (int i = 0; i < 16; i++) out[i] = (uint8_t)(h[i / 4] >> (8 * (i % 4)));
 }
 
+/* As ExpressLRS's web page: 4 to 6 numbers with commas are the UID itself, zeros in front */
+static int literal(const char *p, uint8_t uid[6]) {
+    unsigned long v[6];
+    int n = 0;
+    char *end;
+    if (p[strspn(p, "0123456789, ")]) return 0;
+    do {
+        if (n == 6) return 0;
+        v[n] = strtoul(p, &end, 10);
+        if (end == p || v[n++] > 255) return 0;
+        end += strspn(end, " ");
+        p = end + 1;
+    } while (*end == ',');
+    if (*end || n < 4) return 0;
+    memset(uid, 0, 6);
+    for (int i = 0; i < n; i++) uid[6 - n + i] = (uint8_t)v[i];
+    uid[0] &= (uint8_t)~1;
+    return 1;
+}
+
 void espnow_uid(const char *phrase, uint8_t uid[6]) {
+    if (literal(phrase, uid)) return;
     static const char head[] = "-DMY_BINDING_PHRASE=\"";
     uint8_t text[119], sum[16];
     const size_t h = sizeof head - 1;

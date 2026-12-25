@@ -107,6 +107,13 @@ static void espnow(void) {
     long_[sizeof long_ - 1] = 0;
     espnow_uid(long_, uid);
     CHECK(!memcmp(uid, UID_LONG, 6), "a phrase past one MD5 block");
+    static const uint8_t six[6] = { 18, 52, 86, 120, 154, 188 }, four[6] = { 0, 0, 86, 120, 154, 188 };
+    espnow_uid("18,52,86,120,154,188", uid);
+    CHECK(!memcmp(uid, six, 6), "a UID typed as numbers");
+    espnow_uid(" 86, 120,154 ,188 ", uid);
+    CHECK(!memcmp(uid, four, 6), "of four, with spaces");
+    static const char *const phrases[] = { "1,2,3", "1,2,3,4,5,6,7", "1,2,3,256", "1,2,3,4,", "1,2,,3,4", "1 2,3,4,5", "1,2,3,x", "1234", "", "," };
+    for (size_t i = 0; i < sizeof phrases / sizeof *phrases; i++) CHECK(!literal(phrases[i], uid), phrases[i]);
 
     uint8_t f[128], msg[32], other[6] = { 2, 2, 2, 2, 2, 2 };
     const uint8_t r5[] = { 36, 0 };
