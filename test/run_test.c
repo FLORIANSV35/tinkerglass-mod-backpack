@@ -185,7 +185,7 @@ static void silence(void) {
     CHECK(last && !strstr(last + 1, "heard 0 frames"), "said once while listening and once at the end");
 }
 
-/* What the radio says is not wanted, but it is there */
+/* What the radio says is not wanted, but it is there; its HT switch is not known */
 static void unwanted(void) {
     put(g_config, "head_tracking=1\nanalog=Off\nbind_phrase=a test phrase\n");
     memset(w, 0, sizeof *w);
@@ -193,7 +193,7 @@ static void unwanted(void) {
     run_for(11000);
     CHECK(strstr(file(g_status), "Waiting"), "not heard yet");
     run_for(16000);
-    CHECK(strstr(file(g_status), "The radio is there"), "heard: Home says so");
+    CHECK(strstr(file(g_status), "Ready") && strstr(file(g_status), "Flip the radio's HT switch"), "heard: Home says so, and what is missing");
     put(g_config, "head_tracking=1\nbind_phrase=a test phrase\n");
 }
 

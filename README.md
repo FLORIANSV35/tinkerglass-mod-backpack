@@ -89,6 +89,9 @@ If Home stays on **Waiting**, with the mod on and the bind phrase set:
    phrase of its own; Bind gives it the module's. ExpressLRS 3.x does this only with the receiver on and connected.
 3. A backpack flashed with another phrase ignores Bind: flash the TX backpack again with the right one.
 
+A change of **Telemetry** in the same Lua folder also restarts the radio's backpack, which forgets the HT switch: move it
+again, or turn the radio off and on.
+
 If Home says **Head tracking** but the channels do not move, the link works: check **HT Start Channel** and the trainer
 mode above. With an AUX start channel the module replaces the channels after the radio, so the radio's own channel
 monitor does not show them.
