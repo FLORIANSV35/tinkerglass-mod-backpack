@@ -82,6 +82,17 @@ Only what is particular to this mod; the rest is as for any ExpressLRS head trac
 On the goggles: **Mods > ELRS Backpack**, the **Head tracking** setting (on by default) and **Recenter** (straight
 ahead is where you look now). Home says **Head tracking** while it sends.
 
+If Home stays on **Waiting**, with the mod on and the bind phrase set:
+
+1. Move the radio's HT switch off and on (with **HT Enable** on `On`: set it to `Off`, then `On`).
+2. Press **Bind** in the ExpressLRS Lua, propellers off, then turn the radio off and on. The radio's backpack has a bind
+   phrase of its own; Bind gives it the module's. ExpressLRS 3.x does this only with the receiver on and connected.
+3. A backpack flashed with another phrase ignores Bind: flash the TX backpack again with the right one.
+
+If Home says **Head tracking** but the channels do not move, the link works: check **HT Start Channel** and the trainer
+mode above. With an AUX start channel the module replaces the channels after the radio, so the radio's own channel
+monitor does not show them.
+
 Nothing is sent unless the radio's HT switch is on. When the goggles' motion sensor is quiet for 200 ms or the mod is
 switched off, the sending stops: it never repeats an old position. The radio lets go of the
 channels a second after the last one. The motion sensor runs only while head tracking is sent.
