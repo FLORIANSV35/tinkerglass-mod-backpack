@@ -47,7 +47,7 @@ start takes.
 
 A library in the UI (`preload/autostart.c`) only leaves core.menu a launch request, and nothing while the mod was left
 off; the program decides. Both files are in the mod's data directory: `last-state`, and `starting` while a start is
-under way. The setting **Start at power-on** of earlier builds counts until the mod is first switched on or off.
+under way.
 
 ## Head tracking
 

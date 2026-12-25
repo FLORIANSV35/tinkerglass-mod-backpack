@@ -43,10 +43,9 @@ static void ui_runs(void *arg) {
 
 __attribute__((visibility("default"))) int tg_mod_init(const tg_host *host) {
     H = host;
-    char data[200], old[8] = "";
+    char data[200];
     if (H->path(TG_PATH_KIND_DATA, NULL, data, sizeof data) <= 0) return 0;
-    if (H->cfg_get(NULL, LAST_STATE_WAS, old, sizeof old) <= 0) *old = 0;
-    if (!last_state_on(data, old)) return 0;
+    if (!last_state_on(data)) return 0;
     const tg_display_api *display = H->service_get(TG_SERVICE_DISPLAY, 2);      /* 2: ui_post */
     if (!display || display->ui_post(ui_runs, NULL)) TG_LOG(H, TG_WARN, "start at power-on: the UI cannot be asked");
     return 0;

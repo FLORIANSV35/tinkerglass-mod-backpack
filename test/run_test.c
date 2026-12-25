@@ -377,15 +377,6 @@ static void power_on(void) {
     CHECK(command("up") == 0 && running() && !*left(), "`up` is not the pilot's hand: nothing is remembered");
     CHECK(command("down") == 0 && !running() && !*left(), "nor is `down`");
 
-    /* the setting of earlier builds, until the mod is switched */
-    put(g_config, "bind_phrase=a test phrase\nstart_at_power_on=0\n");
-    CHECK(command("autostart") == 0 && !running(), "an earlier build's setting, off: not started");
-    put(g_config, "bind_phrase=a test phrase\nstart_at_power_on=1\n");
-    CHECK(command("autostart") == 0 && running() && !*left(), "on: started, and still nothing of the pilot's to remember");
-    CHECK(command("toggle") == 0 && !running() && !strcmp(left(), "off\n"), "switched off: remembered");
-    CHECK(command("autostart") == 0 && !running(), "and not started, whatever that setting says");
-    put(g_config, "bind_phrase=a test phrase\nstart_at_power_on=0\n");
-
     CHECK(command("toggle") == 0 && running() && left_on(), "switched on: remembered");
     listens();
     pid_t pid = running();

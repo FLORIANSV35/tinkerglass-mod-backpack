@@ -32,21 +32,15 @@ static int store(const char *dir, const char *name, const char *text) {
     return settle(dir);
 }
 
-/* 1 on, 0 off, -1 never switched; one that cannot be read is off */
-static int last_state(const char *data) {
+int last_state_on(const char *data) {
     char path[256], text[8];
     snprintf(path, sizeof path, "%s/" TG_BACKPACK_LAST_STATE_FILE, data);
     const int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return errno == ENOENT ? -1 : 0;
+    if (fd < 0) return 0;
     const ssize_t k = read(fd, text, sizeof text - 1);
     close(fd);
     text[k > 0 ? k : 0] = 0;
     return !strcmp(text, "on\n");
-}
-
-int last_state_on(const char *data, const char *old) {
-    const int now = last_state(data);
-    return now < 0 ? old && !strcmp(old, "1") : now;
 }
 
 int last_state_save(const char *data, int on) { return store(data, TG_BACKPACK_LAST_STATE_FILE, on ? "on\n" : "off\n"); }
